@@ -11,7 +11,7 @@ param(
     [switch]$DryRun                 # build the dist folder and manifest, do not push
 )
 $ErrorActionPreference = 'Stop'
-$RepoUrl  = 'https://github.com/GaroZoneISE/Kenshi-Together.git'
+$RepoUrl  = 'https://github.com/GarozoneISE/Kenshi-Together.git'
 $Src      = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $DistRepo = Join-Path (Split-Path -Parent $Src) 'sw-dist'
 $Kenshi   = 'C:\Program Files (x86)\Steam\steamapps\common\Kenshi'

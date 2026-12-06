@@ -5,7 +5,7 @@ rem then runs it once (downloads the mod into Kenshi\mods\Shared Wastelands and 
 rem Afterwards: always start the game with the "Kenshi Together" shortcut - it updates the mod first.
 setlocal
 set "D=%LOCALAPPDATA%\KenshiTogether"
-set "RAW=https://raw.githubusercontent.com/GaroZoneISE/Kenshi-Together/dist"
+set "RAW=https://raw.githubusercontent.com/GarozoneISE/Kenshi-Together/dist"
 if not exist "%D%" mkdir "%D%"
 
 > "%D%\Kenshi-Together.cmd" (

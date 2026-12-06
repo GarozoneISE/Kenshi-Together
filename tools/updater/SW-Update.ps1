@@ -10,7 +10,7 @@
 param([switch]$NoLaunch, [string]$KenshiDir = "", [string]$Source = "")
 
 $ErrorActionPreference = 'Stop'
-$Repo     = 'GaroZoneISE/Kenshi-Together'
+$Repo     = 'GarozoneISE/Kenshi-Together'
 $Branch   = 'dist'
 $RawBase  = $(if ($Source) { $Source.TrimEnd('/') } else { "https://raw.githubusercontent.com/$Repo/$Branch" })
 $ModName  = 'Shared Wastelands'
