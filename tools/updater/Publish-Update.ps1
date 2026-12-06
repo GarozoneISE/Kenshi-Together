@@ -27,7 +27,7 @@ foreach ($p in @($dll, $srv)) { if (-not (Test-Path $p)) { throw "missing build 
 
 $ver = (Select-String -Path (Join-Path $Src 'src\common\modversion.h') -Pattern 'kName\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 $commit = (git -C $Src rev-parse --short HEAD 2>$null)
-$stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $version = "$ver-gz.$stamp"
 
 # --- the dist working copy: a plain folder with its own git, branch dist
@@ -72,11 +72,15 @@ Write-Host "Version $version : $($files.Count) files"
 if ($DryRun) { Write-Host "Dry run: nothing pushed. Folder: $DistRepo"; exit 0 }
 
 # one fresh orphan commit, force-pushed: the dist branch always holds exactly the current release
+# (Windows PowerShell 5.1 turns git's normal stderr chatter into errors under 'Stop': exit codes are checked instead)
+$ErrorActionPreference = 'Continue'
 git -C $DistRepo checkout -q --orphan "tmp-$stamp"
 git -C $DistRepo add -A
-git -C $DistRepo commit -q -m "Release $version" -m $Notes
-git -C $DistRepo branch -D dist 2>$null | Out-Null
+git -C $DistRepo commit -q -m "Release $version" -m $(if ($Notes) { $Notes } else { 'no notes' })
+if ($LASTEXITCODE -ne 0) { throw 'commit failed' }
+if (git -C $DistRepo branch --list dist) { git -C $DistRepo branch -D dist | Out-Null }
 git -C $DistRepo branch -m dist
+git -C $DistRepo branch --list 'tmp-*' | ForEach-Object { git -C $DistRepo branch -D $_.Trim() | Out-Null }
 git -C $DistRepo push -f origin dist
 if ($LASTEXITCODE -ne 0) { throw 'push failed' }
 git -C $DistRepo gc -q --prune=now 2>$null
