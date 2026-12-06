@@ -41,12 +41,12 @@ namespace coopbug {
    (tools/relay/). HTTPS only - the upload refuses any other kind of address (kErrBadRelay); an empty one fails with
    kErrNoRelay. Either way the CAN'T SEND REPORT box says so, as for any other failed send.
    ------------------------------------------------------------------------------------------------------------------ */
-const char* const kRelayUrl = "https://kenshi-bug-relay.allscott16.workers.dev/";
+const char* const kRelayUrl = "https://kenshi-together-bugs.garozone.workers.dev/";
 /* T-1401 step 2c (owner 1784): the TEST copy of the report service (tools/relay/bug-report-test-worker.js). It checks an upload as
    the real one does and answers in the same form, but it NEVER posts to Discord. A game uses it only under the TEST-ONLY cfg setting
    bugrelay=test (or test503 / test404, which also ask it, through the form field test_status, to answer a thread upload's first tries
    with 503 or its first try with 404); no writer carries the setting, so a player's game always uses kRelayUrl. Values = CfgFields::bugRelay. */
-const char* const kRelayTestUrl = "https://kenshi-bug-relay-test.allscott16.workers.dev/";
+const char* const kRelayTestUrl = "https://kenshi-together-bugs.garozone.workers.dev/test";
 enum { kRelayReal = 0, kRelayTest = 1, kRelayTest503 = 2, kRelayTest404 = 3 };
 inline const char* RelayUrlFor(int mode) { return mode == kRelayReal ? kRelayUrl : kRelayTestUrl; }
 inline const char* RelayModeName(int mode)
@@ -100,7 +100,7 @@ const unsigned int kAnswerQueueMax = 4;                 /* T-1401 2b: an asked g
 const char* const kButtonCaption   = "REPORT A BUG";    /* the pause-menu button, the title-screen button and the window's title */
 const char* const kLabelText       = "WHAT HAPPENED?";
 /* the title screen's note, right side (owner 425) */
-const char* const kTitleNoteHead   = "SHARED WASTELANDS - EXPERIMENTAL";
+const char* const kTitleNoteHead   = "KENSHI TOGETHER - EXPERIMENTAL";
 const char* const kTitleNoteBody   = "This multiplayer mod is still in testing, so expect bugs.\n"
                                      "If something goes wrong, please report it:\n"
                                      "press Esc in game and choose REPORT A BUG,\n"
@@ -109,7 +109,7 @@ const char* const kCancelCaption   = "CANCEL";
 const char* const kSendCaption     = "SEND";
 const char* const kPreparingLine   = "Preparing your report...";
 const char* const kSentTitle       = "REPORT SENT";
-const char* const kSentText        = "Thank you. Your report has been sent to the Shared Wastelands modder.";
+const char* const kSentText        = "Thank you. Your report has been sent to the Kenshi Together team.";
 const char* const kOkCaption       = "OK";
 const char* const kFailTitle       = "CAN'T SEND REPORT";
 const char* const kBackCaption     = "BACK";

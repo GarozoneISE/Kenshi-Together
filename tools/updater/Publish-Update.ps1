@@ -1,4 +1,4 @@
-# Shared Wastelands (GaroZone build) - publish a new version for the auto-updater.
+# Kenshi Together - publish a new version for the auto-updater.
 #
 # Gathers the mod files (the base files from the installed copy + the freshly built DLL and world server), writes
 # manifest.json (version + SHA-256 of every file) and pushes it all to the "dist" branch of the GitHub repo, as ONE commit
@@ -11,7 +11,7 @@ param(
     [switch]$DryRun                 # build the dist folder and manifest, do not push
 )
 $ErrorActionPreference = 'Stop'
-$RepoUrl  = 'https://github.com/GaroZoneISE/Shared-Wastelands.git'
+$RepoUrl  = 'https://github.com/GaroZoneISE/Kenshi-Together.git'
 $Src      = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $DistRepo = Join-Path (Split-Path -Parent $Src) 'sw-dist'
 $Kenshi   = 'C:\Program Files (x86)\Steam\steamapps\common\Kenshi'

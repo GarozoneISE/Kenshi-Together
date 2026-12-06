@@ -3341,7 +3341,7 @@ void t_t461_approved_words()
     if (coopbug::SendingLine(40) != "Sending your report... 40%" || coopbug::SendingLine(0) != "Sending your report... 0%"
         || coopbug::SendingLine(140) != "Sending your report... 100%") Fail("step 2: " + coopbug::SendingLine(40));
     if (coopbug::CounterText(0) != "0 / 1000" || coopbug::CounterText(71) != "71 / 1000") Fail("counter: " + coopbug::CounterText(71));
-    if (std::string(coopbug::kSentTitle) != "REPORT SENT" || std::string(coopbug::kSentText) != "Thank you. Your report has been sent to the Shared Wastelands modder."
+    if (std::string(coopbug::kSentTitle) != "REPORT SENT" || std::string(coopbug::kSentText) != "Thank you. Your report has been sent to the Kenshi Together team."
         || std::string(coopbug::kOkCaption) != "OK") Fail("REPORT SENT box");
     if (std::string(coopbug::kFailTitle) != "CAN'T SEND REPORT" || std::string(coopbug::kBackCaption) != "BACK"
         || std::string(coopbug::kTryAgainCaption) != "TRY AGAIN") Fail("CAN'T SEND REPORT box");
@@ -3349,7 +3349,7 @@ void t_t461_approved_words()
     if (coopbug::FailText(coopbug::kFailServer, 503) != "The report server isn't responding.") Fail("server text");
     if (coopbug::FailText(coopbug::kFailOther, 413) != "Couldn't send your report (error 413).") Fail("other text: " + coopbug::FailText(coopbug::kFailOther, 413));
     /* the relay address is the owner's Worker, over HTTPS only; an empty one would fail as "error 1" */
-    if (std::string(coopbug::kRelayUrl) != "https://kenshi-bug-relay.allscott16.workers.dev/") Fail(std::string("the relay address is ") + coopbug::kRelayUrl);
+    if (std::string(coopbug::kRelayUrl) != "https://kenshi-together-bugs.garozone.workers.dev/") Fail(std::string("the relay address is ") + coopbug::kRelayUrl);
     if (std::string(coopbug::kRelayUrl).compare(0, 8, "https://") != 0) Fail("the relay address is not https");
     if (coopbug::kErrNoRelay != 1 || coopbug::FailText(coopbug::kFailOther, coopbug::kErrNoRelay) != "Couldn't send your report (error 1).") Fail("no-relay text");
 }

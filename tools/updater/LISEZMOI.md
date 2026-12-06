@@ -1,10 +1,10 @@
-# Mises à jour automatiques – Shared Wastelands (version GaroZone)
+# Kenshi Together – mises à jour automatiques
 
 ## Pour ton pote (une seule fois)
-1. Lui envoyer `Installer-SharedWastelands.bat`.
-2. Il double-clique dessus. Ça crée le raccourci **Kenshi Coop** sur son bureau, télécharge le mod dans
+1. Lui envoyer `Installer-KenshiTogether.bat`.
+2. Il double-clique dessus. Ça crée le raccourci **Kenshi Together** sur son bureau, télécharge le mod dans
    `Kenshi\mods\Shared Wastelands` puis lance le jeu.
-3. Ensuite il lance **toujours** le jeu avec le raccourci **Kenshi Coop** : le mod se met à jour avant chaque partie.
+3. Ensuite il lance **toujours** le jeu avec le raccourci **Kenshi Together** : le mod se met à jour avant chaque partie.
 
 Si un jour le programme affiche « WARNING: last time the game ran the OLD Steam Workshop copy » :
 se désabonner de l'objet Shared Wastelands sur le Workshop Steam.

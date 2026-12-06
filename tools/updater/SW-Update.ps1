@@ -1,4 +1,4 @@
-# Shared Wastelands (GaroZone build) - updater and launcher.
+# Kenshi Together (co-op mod, built on Shared Wastelands) - updater and launcher.
 #
 # Each run: finds Kenshi, compares the published mod (manifest.json on the dist branch of the GitHub repo) with the copy in
 # <Kenshi>\mods\Shared Wastelands, downloads only the files that changed, checks each one's SHA-256, then starts Kenshi through
@@ -10,7 +10,7 @@
 param([switch]$NoLaunch, [string]$KenshiDir = "", [string]$Source = "")
 
 $ErrorActionPreference = 'Stop'
-$Repo     = 'GaroZoneISE/Shared-Wastelands'
+$Repo     = 'GaroZoneISE/Kenshi-Together'
 $Branch   = 'dist'
 $RawBase  = $(if ($Source) { $Source.TrimEnd('/') } else { "https://raw.githubusercontent.com/$Repo/$Branch" })
 $ModName  = 'Shared Wastelands'
@@ -63,7 +63,7 @@ function Start-Kenshi {
 }
 
 try {
-    Say '--- Shared Wastelands updater ---'
+    Say '--- Kenshi Together updater ---'
     $kenshi = Find-Kenshi
     if (-not $kenshi) {
         Say 'Kenshi was not found. Run this script once with -KenshiDir "<your Kenshi folder>".'
