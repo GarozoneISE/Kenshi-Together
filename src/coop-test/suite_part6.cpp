@@ -8011,6 +8011,11 @@ void t_bagnest_moves()
     /* a character's writer is put back like any other game */
     if (coopbag::NestMoveRoad(0, 1, 1, 1, 0, 0) != coopbag::kNestRoadUndo) Fail("nested move: a character's writer let a move two levels down stand");
     if (coopbag::NestMoveRoad(0, 1, 1, 0, 0, 1) != coopbag::kNestRoadPark) Fail("nested move: a character's writer did not keep a lifted item");
+    /* a bag LYING ON THE GROUND (root is the ground: not a box, no writer - items.cpp ItBagNestFind): never pushed, always put back -
+       a loot out of it (both halves here), a drag onto the cursor, a drop into it from the cursor */
+    if (coopbag::NestMoveRoad(0, 0, 1, 1, 0, 0) != coopbag::kNestRoadUndo || coopbag::NestMoveRoad(0, 0, 0, 1, 0, 0) != coopbag::kNestRoadUndo
+        || coopbag::NestMoveRoad(0, 0, 1, 0, 0, 1) != coopbag::kNestRoadPark || coopbag::NestMoveRoad(0, 0, 0, 0, 1, 0) != coopbag::kNestRoadUndoHeld)
+        Fail("ground bag: a move inside a bag on the ground is not put back");
     /* not the writer: the other half here is put back with it, before the cursor is asked */
     if (coopbag::NestMoveRoad(1, 0, 0, 1, 0, 0) != coopbag::kNestRoadUndo || coopbag::NestMoveRoad(1, 0, 1, 1, 0, 1) != coopbag::kNestRoadUndo
         || coopbag::NestMoveRoad(1, 0, 0, 1, 1, 0) != coopbag::kNestRoadUndo)

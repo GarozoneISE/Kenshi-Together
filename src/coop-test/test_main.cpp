@@ -8312,7 +8312,7 @@ void t_t1047e_player_box()
         if (cooppar::ParityServeTrusted(1, 1, 0, 0) != 1 || BoxWriteGate(kBasNone, 0, 0, 0) != kBwgGo || BoxWriteGen(0, 0u, 0, 0u, &g) != 1 || g != 1u)
             Fail("t1047e: a player's box with no record is not seeded by its writer");
     }
-    if (BoxWriterLiveDue(1, 5u, 6u, 0) != 1 || BoxWriterLiveDue(1, 5u, 6u, 1) != 0 || BoxWriterLiveDue(1, 6u, 6u, 0) != 0) Fail("t1047e: the writer's live re-apply rule");
+    if (BoxWriterLiveDue(1, 5u, 6u, 0) != 1 || BoxWriterLiveDue(1, 5u, 6u, 1) != 1 || BoxWriterLiveDue(1, 6u, 6u, 0) != 0) Fail("t1047e: the writer's live re-apply rule");
     for (int c = 0; c <= kBlvMax; ++c) if (std::string(BoxLiveWhy(c)) == "?") Fail("t1047e: a live apply hold has no name");
     /* the removal at a piece's dismantle */
     if (BoxGoneAtDismantle(1, 0, 0) != kBgNew || BoxGoneAtDismantle(0, 1, 0) != kBgNew || BoxGoneAtDismantle(0, 0, 1) != kBgLegacy
@@ -41551,6 +41551,7 @@ void t_t1402_area_files()
         Fail("t1402: the stamp words");
     /* the unpacker puts zip entries under unpacked/<name> (zipfile extractall): area/ names land in unpacked/area/ */
     const std::string fr = T313ReadFile("../../tools/fetch_reports.py");
+    if (fr.empty()) { Skip("t1402: tools/fetch_reports.py is a developer tool the public repository does not carry - its check is skipped"); return; }
     if (fr.find("z.extractall(os.path.join(folder, \"unpacked\"))") == std::string::npos || fr.find("unpacked/area/") == std::string::npos)
         Fail("t1402: tools/fetch_reports.py unpacks every entry under unpacked/ and says where the area files go");
 }

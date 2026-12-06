@@ -1881,8 +1881,9 @@ void WriteBits(const std::string& faction)
         if (ParseBitsBytes(bp, &fac2, &onDisk)) { if (b.size() < onDisk.size()) b.resize(onDisk.size(), 0); for (size_t i = 0; i < onDisk.size(); ++i) b[i] = (char)((unsigned char)b[i] | (unsigned char)onDisk[i]); }
     }
     const std::string tmp = BitsOf(faction) + ".tmp";
-    { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::binary | std::ios::trunc); if (!f) return; f << "kcbits1\t" << faction << "\n"; if (!b.empty()) f.write(&b[0], (std::streamsize)b.size()); }
-    U8MoveFileEx(tmp.c_str(), BitsOf(faction).c_str(), MOVEFILE_REPLACE_EXISTING);
+    { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::binary | std::ios::trunc); if (!f) return; f << "kcbits1\t" << faction << "\n"; if (!b.empty()) f.write(&b[0], (std::streamsize)b.size());
+      f.flush(); if (!f) { Log("deleted-groups list " + faction + ": the write failed - the file on disk is unchanged"); return; } }   /* a failed write never replaces the list */
+    if (U8MoveFileEx(tmp.c_str(), BitsOf(faction).c_str(), MOVEFILE_REPLACE_EXISTING) == 0) Log("deleted-groups list " + faction + ": the rename failed - the file on disk is unchanged");
 }
 void SetBit(const std::string& id) { std::string fac; unsigned n = 0; if (!SplitGroupId(id, &fac, &n)) return; std::vector<char>& b = g_bits[fac]; const size_t byte = n >> 3; if (byte >= b.size()) b.resize(byte + 1, 0); b[byte] = (char)((unsigned char)b[byte] | (1u << (n & 7))); WriteBits(fac); }
 long long g_earlierBitsLists = 0;   /* deleted-groups lists LoadBits found under their faction's earlier file name (this start) */
@@ -2074,7 +2075,7 @@ bool WriteResearch()
     const std::string tmp = ResearchFile() + ".tmp";
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (coopres::ResearchTable::const_iterator it = g_research.begin(); it != g_research.end(); ++it) f << coopres::ResearchLines(it->first, it->second);
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), ResearchFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 /* loot2b fold 2 (review-loot2b 3a): the rows out of already-probed bytes - one reader for the load and the retry. A line
@@ -2218,7 +2219,7 @@ bool WriteBars()
     const std::string tmp = BarsFile() + ".tmp";
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (coopbar::BarTable::const_iterator it = g_bars.begin(); it != g_bars.end(); ++it) f << coopbar::BarLine(it->first, it->second);
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), BarsFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 void LoadBars()
@@ -3421,7 +3422,7 @@ bool WriteWorldRel()
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (coopwrel::Table::const_iterator it = g_wrel.begin(); it != g_wrel.end(); ++it)
       { std::string a, b; if (coopwrel::SplitKey(it->first, &a, &b)) f << coopwrel::Line(a, b, it->second); }
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), WorldRelFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 void LoadWorldRel()
@@ -3541,7 +3542,7 @@ bool WriteDlgLocks()
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (dlglk::Table::const_iterator it = g_dlk.begin(); it != g_dlk.end(); ++it)
       { std::string a, b; if (dlglk::SplitKey(it->first, &a, &b)) f << dlglk::Line(a, b, it->second); }
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), DlgLockFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 void LoadDlgLocks()
@@ -3776,7 +3777,7 @@ bool WriteTakes()
     const std::string tmp = TakesFile() + ".tmp";
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (coopres::ResearchTakeTable::const_iterator it = g_takes.begin(); it != g_takes.end(); ++it) f << coopres::ResearchTakeLine(it->second);
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), TakesFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 long long TakesParseInto(const FileProbe& rp, coopres::ResearchTakeTable* into)
@@ -6357,7 +6358,8 @@ bool WriteTempFile(const std::string& tmp, const std::vector<char>& b)
     std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::binary | std::ios::trunc);
     if (!f) { ++g_writeTempFailed; return false; }
     if (!b.empty()) f.write(&b[0], (std::streamsize)b.size());
-    if (!f) { ++g_writeTempFailed; f.close(); U8DeleteFile(tmp.c_str()); return false; }
+    f.close();   /* the close writes the buffered tail: checked, so a cut-off record never reaches SwapIn */
+    if (f.fail()) { ++g_writeTempFailed; U8DeleteFile(tmp.c_str()); return false; }
     return true;
 }
 bool SwapIn(const std::string& tmp, const std::string& path)
@@ -9518,7 +9520,7 @@ void BoxSlotGensWrite(const std::string& id, const std::map<int, unsigned int>& 
     bool ok = false;
     {
         std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::binary | std::ios::trunc);
-        if (f) { if (!t.empty()) f.write(t.data(), (std::streamsize)t.size()); ok = !f.fail(); }
+        if (f) { if (!t.empty()) f.write(t.data(), (std::streamsize)t.size()); f.flush(); ok = !f.fail(); }
     }
     if (ok) ok = U8MoveFileEx(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
     if (!ok)
@@ -15457,7 +15459,7 @@ bool WriteOwedDone()
     const std::string tmp = OwedDoneFile() + ".tmp";
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (owedpop::DoneSet::const_iterator it = g_owedDone.begin(); it != g_owedDone.end(); ++it) f << owedpop::DoneLineOf(*it);
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), OwedDoneFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 /* T-1367 (F2110 / F2115 design a, owner 1905): owed_lived.txt - the 'people lived here' marks (owedpop::LivedSet): every building a
@@ -15475,7 +15477,7 @@ bool WriteOwedLived()
     const std::string tmp = OwedLivedFile() + ".tmp";
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (owedpop::LivedSet::const_iterator it = g_owedLived.begin(); it != g_owedLived.end(); ++it) f << owedpop::LivedLineOf(*it);
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), OwedLivedFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 /* LOOP THREAD (WriterApplyOne): a record now stored whose group has a home building marks that building 'people lived here'. Every
@@ -15497,7 +15499,7 @@ bool WriteOwedMeta()
     const double now = NowSec();
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (owedpop::Table::const_iterator it = g_owedRows.begin(); it != g_owedRows.end(); ++it) f << owedpop::MetaLine(it->second, now);
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     return U8MoveFileEx(tmp.c_str(), OwedMetaFile().c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 bool WriteOwed()
@@ -15506,7 +15508,7 @@ bool WriteOwed()
     const std::string tmp = OwedFile() + ".tmp";
     { std::ofstream f(U8W(tmp.c_str()).c_str(), std::ios::trunc); if (!f) return false;
       for (owedpop::Table::const_iterator it = g_owedRows.begin(); it != g_owedRows.end(); ++it) f << owedpop::Line(it->second);
-      if (!f) return false; }
+      f.flush(); if (!f) return false; }
     if (U8MoveFileEx(tmp.c_str(), OwedFile().c_str(), MOVEFILE_REPLACE_EXISTING) == 0) return false;
     if (!WriteOwedMeta()) ++g_owedMetaWriteFailed;   /* the rows are on disk; their counts stay in memory */
     return true;

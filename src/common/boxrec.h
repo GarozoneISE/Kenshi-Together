@@ -1703,11 +1703,15 @@ inline const char* BoxLiveWhy(int c)
     return c == kBlvApply ? "apply" : c == kBlvNotNeeded ? "not-needed" : c == kBlvHoldRequest ? "request-open" : c == kBlvHoldPending ? "move-pending"
          : c == kBlvHoldCursor ? "cursor-over-window" : c == kBlvHoldAfterRequest ? "after-request" : c == kBlvHoldMaker ? "no-item-maker" : "?";
 }
-/* 1 = the writer of a player's box decides its stored record again: a record above its box arrived and this game has no change of
-   its own waiting to be written - that write goes first, above the stored record */
+/* 1 = the writer of a player's box decides its stored record again: a record above its box arrived. This holds EVEN WHEN this game
+   has a change of its own waiting to be written (marked): writing that change first used to build the next generation from this
+   game's OLD copy, above the newer record, and erased the other game's put (lost) or take (duplicated) - the chest bug players saw
+   around a writer change. The re-apply does not lose this game's own change: BoxJrnRebase lays it again on top of the record
+   (kRbReapply), or parks / undoes it, logged. `marked` stays in the signature for the caller. */
 inline int BoxWriterLiveDue(int haveMine, unsigned int mineGen, unsigned int keptGen, int marked)
 {
-    return (marked == 0 && BoxApplyNeeded(1, keptGen, haveMine, mineGen) != 0) ? 1 : 0;
+    (void)marked;
+    return BoxApplyNeeded(1, keptGen, haveMine, mineGen) != 0 ? 1 : 0;
 }
 /* A player's box marked (BoxRecMark): is the change made as the box's writer (its contents are then read at the mark, for the write
    made from that read once the box is gone)? writerNow: this game's writer reading now (1 this game, 0 another game, 2 cannot be told

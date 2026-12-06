@@ -103,11 +103,18 @@ rem Owner decision 1204: --stamp skips the proof (one SKIPPED line) when no file
 rem executable (its size and time) changed since its last PASS in this tree; the stamp is written only after a PASS and is
 rem not committed (obj\ is in .gitignore). A missing or different stamp runs the proof as before.
 echo [STEP] signature proof %time%
+rem Fork: SW_SKIP_SIGPROOF=1 skips the two-exe proof on a PC without the original author's two Kenshi executables. Prove the
+rem table of YOUR game instead: python tools\prove_signatures.py "<Kenshi>\kenshi_x64.exe" src\coop-plugin\addresses\<table>.txt
+if "%SW_SKIP_SIGPROOF%"=="1" goto :sigproof_skip
 python "%~dp0..\..\tools\prove_signatures.py" --stamp "%~dp0obj\signatures.proved"
 if errorlevel 1 (
     echo BUILD FAILED ^(signatures do not reproduce both Steam tables - see PROOF above^)
     exit /b 1
 )
+goto :sigproof_done
+:sigproof_skip
+echo SKIPPED signature proof - SW_SKIP_SIGPROOF=1
+:sigproof_done
 
 rem --- Step 1b3: NO ENGINE ADDRESS WRITTEN INTO THE CODE (stage 7/9, 2026-09-29) ---------------------------------
 rem Every engine address comes from the address table (AddrReg); a number typed into the code is a 1.0.65 number and

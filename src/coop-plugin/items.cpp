@@ -3623,6 +3623,18 @@ int ItAddresseeFrom(ItEntry* e, int why, void* owner)
         int inInv = 0, bx = 0, by = 0;
         char bs[kSecCap];
         bs[0] = 0;
+        if (owner != 0 && ItIntPod(owner, kItemInInv, &inInv) != 0 && (inInv & 0xFF) == 0)
+        {   /* GROUND PACK: a pack in no inventory - most often a bag lying on the ground (or a copy's pack filled before it is placed).
+               A move inside a pack on the ground cannot be sent to the other games: each game kept its own contents, so a loot by one
+               player left the bag full on the other's game and the items came back (decision: a ground bag is picked up before it is
+               looted). Tagged here (bagPath.has 3, POD only - this may be the AI worker); the drain looks for it among the loaded
+               ground items (ItBagResolveEntry) and, found, puts the move back like a move two packs down (ItBagNestDrain). Not found
+               (not on the ground): dropped as bag unparented, as before. */
+            e->kind = kKindBag; e->bag = owner; e->ch = 0;
+            e->bagPath.has = 3; e->bagPath.section[0] = 0; e->bagPath.x = 0; e->bagPath.y = 0;
+            ::InterlockedIncrement64(&g_bagRung);
+            return 1;
+        }
         if (owner == 0 || ItIntPod(owner, kItemInInv, &inInv) == 0 || (inInv & 0xFF) == 0
             || ItStrPodWhy((const char*)owner + kItemSection, bs, kSecCap) != 1 || bs[0] == 0
             || ItIntPod(owner, kItemX, &bx) == 0 || ItIntPod(owner, kItemY, &by) == 0 || bx < 0 || by < 0)
@@ -8616,7 +8628,7 @@ struct ItLapsed
     char ghostSection[kSecCap];
     char ghostBoxKey[kBoxKeyCap];
 };
-static const int kLapsedCap = 32;
+static const int kLapsedCap = 256;   /* was 32, the size of the pending table: a long stall lapsed more than 32 requests and a late OK found no note (a sale kept on both games, a give not revoked again) */
 ItLapsed g_lapsed[kLapsedCap];
 int g_lapsedNext = 0;
 void ItLapsedNote(const ItPending& p, int refunded, int refundPay)
@@ -20497,6 +20509,7 @@ int ItBagNestIn(::Inventory* inv, void* pack, int level)
     }
     return 0;
 }
+long long g_bagGroundSeen = 0, g_bagGroundNotFound = 0;   /* ground-pack moves seen (sent to the put-back road) / tagged but not on the ground */
 /* MAIN THREAD. Is `pack` (a pointer a detour rang - COMPARED, never read until found) inside a pack on a loaded character or a live
    box, two or more levels down? 1 = yes: the root, the depth, and the pack's own inventory (read only once the compare found it). */
 int ItBagNestFind(void* pack, ItBagNestHit* h)
@@ -20522,6 +20535,15 @@ int ItBagNestFind(void* pack, ItBagNestHit* h)
         const int d = ItBagNestIn(inv, pack, 1);
         if (d != 0) { h->depth = d; h->root = g_boxWalkList[w]; h->rootIsBox = 1; }
     }
+    if (h->depth == 0)
+    {   /* a pack LYING ON THE GROUND (a ground-pack move, ItAddresseeFrom): found among the loaded ground items by a pointer compare,
+           then confirmed on the ground. Its root is the ground: root 0, not a box - so NestMoveRoad never pushes it, it puts it back */
+        static void* gi[4096];
+        int zones = 0, trunc = 0, zu = 0;
+        const int gn = LoadedGroundItems(gi, 4096, &zones, &trunc, &zu);
+        for (int g = 0; g < gn && h->depth == 0; ++g)
+            { int inInvG = 1; if (gi[g] == pack && ItBytePod(pack, kItemInInv, &inInvG) != 0 && inInvG == 0) { h->depth = 1; h->root = 0; h->rootIsBox = 0; } }   /* in no inventory: on the ground */
+    }
     if (h->depth == 0) return 0;
     void* pinv = 0;
     if (ItBagInvPod(pack, &pinv) == 0) { h->depth = 0; return 0; }
@@ -20540,6 +20562,25 @@ void ItBagNestSplitSay(const ItEntry& se)
 int ItBagResolveEntry(ItEntry* e)
 {
     if (e->kind != kKindBag) return 1;
+    if (e->bagPath.has == 2) return 0;   /* already tagged (a split or a second look): the drain decides it */
+    if (e->bagPath.has == 3)
+    {   /* a pack in no inventory (ItAddresseeFrom): lying on the ground -> the put-back road (ItBagNestDrain), as a move two packs down;
+           anywhere else (a copy's pack before it is placed) -> dropped as bag unparented, as before this tag existed */
+        static void* s_lastPack = 0;
+        static DWORD s_lastAt = 0;
+        static int s_lastOn = 0;   /* one walk per pack per 250 ms: a copy's pack filled item by item rings many times in one drain */
+        int on = 0;
+        if (e->bag != 0 && e->bag == s_lastPack && (DWORD)(::GetTickCount() - s_lastAt) < 250u) on = s_lastOn;
+        else
+        {
+            ItBagNestHit g;
+            on = (ItBagNestFind(e->bag, &g) != 0 && g.root == 0 && g.rootIsBox == 0) ? 1 : 0;
+            s_lastPack = e->bag; s_lastAt = ::GetTickCount(); s_lastOn = on;
+        }
+        if (on != 0) { e->bagPath.has = 2; ++g_bagGroundSeen; return 0; }
+        ++g_bagGroundNotFound; ::InterlockedIncrement64(&g_bagUnparented);
+        return 0;
+    }
     void* const pack = e->bag;
     int found = 0, isBox = 0, mismatch = 0, x = 0, y = 0, memoHit = 0;
     void* parent = 0;
@@ -30330,8 +30371,11 @@ void ItBagNestDrain(const int* idx, int n, int* consumed, const unsigned int* ui
             }
         }
         const int road = coopbag::NestMoveRoad(hit.rootIsBox, writer, e.op, partner >= 0 ? 1 : 0, heldSource, onCursor, partnerPush);
-        const std::string where = ItBagNestWhere(e) + " (a pack " + N((long long)hit.depth) + " levels down in "
-            + (hit.rootIsBox != 0 ? "box '" + std::string(key) + "'" : "character uid " + N((long long)FindSpawnedUid(hit.root))) + ")";
+        const std::string where = (hit.root == 0 && hit.rootIsBox == 0)
+            ? ItBagNestWhere(e) + " (a bag LYING ON THE GROUND: in multiplayer a bag is picked up before it is looted - a move inside it"
+              " cannot be sent to the other games)"
+            : ItBagNestWhere(e) + " (a pack " + N((long long)hit.depth) + " levels down in "
+              + (hit.rootIsBox != 0 ? "box '" + std::string(key) + "'" : "character uid " + N((long long)FindSpawnedUid(hit.root))) + ")";
         if (road == coopbag::kNestRoadPush)
         {
             const std::string k(key);
@@ -42496,7 +42540,7 @@ std::string ItemsDetail()
             put back against; split = a split this deep. */
          + " bagNestMove[seen,undone,undoFailed,pushed,parked,lapsed,stands,split]=" + N(g_bagNestSeen) + "," + N(g_bagNestUndone) + ","
          + N(g_bagNestUndoFailed) + "," + N(g_bagNestPushed) + "," + N(g_bagNestParked) + "," + N(g_bagNestLapsed) + ","
-         + N(g_bagNestStands) + "," + N(g_bagNestSplit)
+         + N(g_bagNestStands) + "," + N(g_bagNestSplit) + " bagGround[seen,notOnGround]=" + N(g_bagGroundSeen) + "," + N(g_bagGroundNotFound)
          /* the gear marks (gearwire.h): carried = GEM1 blocks written; dropped = fields sent empty (no wire name, over the bound, a
             control byte); received / applied = marks put on a fresh item; unknownFaction = a uniform whose faction is not in this game
             (left off); notGear = marks for an item that is not a gear item here (dropped); fault = the write faulted; badRecv = a

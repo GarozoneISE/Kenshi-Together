@@ -458,6 +458,9 @@ const int    kHitLinesPerPiece = 5;    /* T-1401 (owner 1735 a): a piece's hit l
                                           while it is hit; a failed, dropped or lost hit is ALWAYS written (BdLogHit) */
 const int    kProgLineCap = 20;        /* review-build1a B5: progress lines have their own cap, so they never starve the lines above */
 const int    kQueueCap = 512;          /* build1-b (T321 queueDropped 1141): headroom for an area load in play; see detour_progress */
+const int    kQueueFlipRoom = 256;     /* room above kQueueCap kept for a dismantle's 0 -> 1 flip only: its REMOVE has no other road, and a
+                                          flip dropped in a full queue left the row live - the building came back at the next load with its
+                                          materials, refunded twice */
 const int    kPendCap = 4096;          /* build1-c (review-build1b M1): PLACEs waiting for their copy, both lists together; STATEs held */
 const int    kCopyTries = 3;           /* build1-b: createBuilding null returns before a PLACE is given up */
 const unsigned int kRetryGap = 30;     /* build1-c (review-build1b notes 1, 6): safe points between retries / area re-checks */
@@ -788,11 +791,11 @@ struct BdEvent
                             that apply (the complete-now path, the amount-0 wall step, the threshold crossing) are no new work: no group step */
 };
 int g_gsRecApply = 0;    /* T-1408 fold 7, MAIN THREAD: > 0 while BdApplyOne writes an own record's STATE onto a wall */
-BdEvent g_q[kQueueCap];
+BdEvent g_q[kQueueCap + kQueueFlipRoom];
 int g_qn = 0;
 CRITICAL_SECTION g_qcs;
 volatile LONG g_qInit = 0;
-BdEvent g_drain[kQueueCap];   /* MAIN THREAD: BuildTick's copy */
+BdEvent g_drain[kQueueCap + kQueueFlipRoom];   /* MAIN THREAD: BuildTick's copy */
 
 unsigned long long g_bdBornNext = 0;   /* T-904 levers, MAIN THREAD: the number the next new registry row takes (BdReg::born) */
 long g_bdGen = 0;   /* mmo8a2 (review-mmo8a H1), MAIN THREAD: the world generation, bumped by BuildForgetWorld; a row carries the one it was registered or last touched live in, and pp.build takes only this one's rows */
@@ -1961,17 +1964,18 @@ const char* BdVerdictWord(int v)
 LONG  g_commitDepth = 0;
 DWORD g_commitTid = 0;
 LONG  g_createDepth = 0;
-void* g_commitNew[16];
+const int kCommitCap = 256;   /* the pieces one placement (one commit) may make: a long wall drag makes one per segment - was 16, and the 17th on were never shared */
+void* g_commitNew[kCommitCap];
 int   g_commitNewN = 0;
 int   g_commitLastN = -1;   /* T-1240: the last outer commit's piece count (-1 = none seen since the lever cleared it) */
-float g_commitPos[16][3];   /* build1-b: the floats each of those createBuilding calls received */
-float g_commitRot[16][4];
-int   g_commitMeta[16];     /* bit 0 pos+rot read, bit 1 furniture (furnitureOf or isIndoorsOf set) */
-void* g_commitHost[16];     /* build1-e: the host building (BdHostFormPod) */
-int   g_commitForm[16];     /* build1-e: coopbuild::kBuildHost* */
-int   g_commitFloor[16], g_commitOutside[16];   /* build1-e: createBuilding's floor / outsideFurniture */
-void* g_commitTown[16];     /* T-923: the teammate's outpost town an outdoor piece was handed by (0 = not handed by its town) */
-int   g_commitHanded[16], g_commitHandWhy[16];  /* build1h: the slot each piece was handed to at the commit (-1 kept), and why */
+float g_commitPos[kCommitCap][3];   /* build1-b: the floats each of those createBuilding calls received */
+float g_commitRot[kCommitCap][4];
+int   g_commitMeta[kCommitCap];     /* bit 0 pos+rot read, bit 1 furniture (furnitureOf or isIndoorsOf set) */
+void* g_commitHost[kCommitCap];     /* build1-e: the host building (BdHostFormPod) */
+int   g_commitForm[kCommitCap];     /* build1-e: coopbuild::kBuildHost* */
+int   g_commitFloor[kCommitCap], g_commitOutside[kCommitCap];   /* build1-e: createBuilding's floor / outsideFurniture */
+void* g_commitTown[kCommitCap];     /* T-923: the teammate's outpost town an outdoor piece was handed by (0 = not handed by its town) */
+int   g_commitHanded[kCommitCap], g_commitHandWhy[kCommitCap];  /* build1h: the slot each piece was handed to at the commit (-1 kept), and why */
 
 /* the lever: armed on the main thread, drained at the safe point (also the main thread) */
 volatile LONG g_btPending = 0;   /* 1 place, 2 progress, 3 dismantle, 4 into (build1-e), 5 mats, 6 destroy, 7 broken, 8 order,
@@ -3641,7 +3645,8 @@ int BdQueuePush(const BdEvent& e)
 {
     if (::InterlockedCompareExchange(&g_qInit, 0, 0) == 0) { ::InterlockedIncrement64(&g_queueDropped); return 0; }
     ::EnterCriticalSection(&g_qcs);
-    const int ok = (g_qn < kQueueCap) ? 1 : 0;
+    const int flip = (e.kind == 2 && e.dismBefore == 0 && e.dismantled != 0) ? 1 : 0;   /* the drain's REMOVE test, read the same way */
+    const int ok = (g_qn < kQueueCap || (flip != 0 && g_qn < kQueueCap + kQueueFlipRoom)) ? 1 : 0;
     if (ok) g_q[g_qn++] = e;
     ::LeaveCriticalSection(&g_qcs);
     ::InterlockedIncrement64(ok ? &g_queued : &g_queueDropped);
@@ -4784,7 +4789,7 @@ int BdIsHandedAway(void* b)
 {
     if (b == 0) return 0;
     if (g_commitDepth > 0 && ::GetCurrentThreadId() == g_commitTid)
-        for (int i = 0; i < g_commitNewN && i < 16; ++i) if (g_commitNew[i] == b && g_commitHanded[i] >= 0) return 1;
+        for (int i = 0; i < g_commitNewN && i < kCommitCap; ++i) if (g_commitNew[i] == b && g_commitHanded[i] >= 0) return 1;
     char k[kKeyCap];
     k[0] = 0;
     if (ObjectPositionKey(b, k, kKeyCap, "", 3, 0) == 0) return 0;
@@ -6747,7 +6752,7 @@ void BdOnNewPiece(void* b, int via, const float* pos, const float* rot, int meta
         else
         {
             BdReg& r = g_reg[std::string(key)];
-            wasCopy = (it != g_reg.end() && it->second.via == 3) ? 1 : 0;
+            wasCopy = (it != g_reg.end() && it->second.via == 3 && it->second.removed == 0) ? 1 : 0;   /* a copy row already removed (kept 60 s) is not this new own piece */
             if (it != g_reg.end() && wasCopy == 0) BdHelpPlacementEnds(std::string(key), r);   /* help1 fold 3 (finding 2): the key's earlier placement keeps its help in its own gone record; this piece starts with none */
             if (wasCopy != 0)   /* help1 fold 4 (re-check #5): the piece stays that copy - it keeps the copy's nonce and help state (nothing taken over) */
             {
@@ -10009,7 +10014,7 @@ void BdWallChainCommit(int n)
     std::vector<void*> towns;     /* the outpost numbers ChainSolve works with -> this player's towns */
     std::vector<void*> fromT;     /* ps[k]'s town as created (a candidate) */
     int cands = 0;
-    for (int i = 0; i < n && i < 16; ++i)
+    for (int i = 0; i < n && i < kCommitCap; ++i)
     {
         void* const b = g_commitNew[i];
         float p[3];
@@ -10247,7 +10252,7 @@ void* detour_create(void* factory, void* data, void* pos, void* town, void* owne
         --g_createDepth;
         if (g_createDepth == 0 && r != 0)   /* top level only: a door the piece creates for itself is not a placement */
         {
-            if (g_commitNewN < 16)
+            if (g_commitNewN < kCommitCap)
             {
                 const int k = g_commitNewN++;
                 g_commitNew[k] = r;

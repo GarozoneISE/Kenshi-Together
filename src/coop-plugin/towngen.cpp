@@ -1573,6 +1573,8 @@ static int T1090TemplateNobody(void* b, char* tsid, int cap)
 /* T-1090: the buildings each road skipped because their template makes nobody (the [TG] line: repairNobody=,
    templateNobody[aside,reoffer]=), and the road|building pairs already named - one line each (the set under g_tgLock) */
 long long g_t1090RepairNobody = 0, g_t1090ReofferNobody = 0;   /* MAIN THREAD */
+long long g_t392SkipHomed = 0;   /* the load-time gate refused a second set of residents: the building's people exist already (interlocked) */
+static int T392ResidentHandPod(void* building);   /* defined with T392BuildingHasResidents below */
 long long g_t1090AsideNobody = 0;   /* the load-time gate's thread: interlocked */
 std::set<std::string> g_t1090NobodySaid;
 static void T1090NobodyLine(const char* road, const std::string& key, const std::string& line)
@@ -1882,6 +1884,26 @@ static int T392ResidentsGate(void* factory, void* building)
     }
     if (dc == townreoffer::kDefNone)
     {
+        /* NO SECOND SET OF RESIDENTS. The engine fills a building once per zone THIS game never saved - but the building's people may
+           already exist: another game made them and their world records (homed at this building) were built here, or this game's own
+           records came back from the server. A placed note stops holding the town (store.cpp StoreTownPeoplePending), so without this
+           test the engine made a second set under this game's own numbers, which then got records of its own: two traders in one shop,
+           a doubled town, kept for good. The building is set aside like the gate's other refusals (furniture and owner still run), but
+           NOT recorded for the re-offer: it is not owed, it is full. */
+        {
+            char hk[kT392KeyRoom]; hk[0] = 0;
+            if (g_mainThread != 0 && ::GetCurrentThreadId() == g_mainThread && T392Key(building, hk) != 0
+                && (StoreRecordsHomedAt(std::string(hk)) > 0 || T392ResidentHandPod(building) > 0))
+            {
+                ::InterlockedIncrement64(&g_t392SkipHomed);
+                if (T392ResCount() != 0) T392ResErase(hk);
+                g_t392PopAside = 1; g_t392PopAsideN = 0; g_t392PopBld = building; g_t392PopTown = t;
+                { int c0 = 0; g_t392PopCnt0Ok = T392ResCountPod(t, &c0); g_t392PopCnt0 = c0; }
+                std::strncpy(g_t392PopSid, sid, 127); g_t392PopSid[127] = 0; std::strncpy(g_t392PopKey, hk, 127); g_t392PopKey[127] = 0;
+                g_t392PopSx = s.x; g_t392PopSy = s.y; g_t392PopTid = ::GetCurrentThreadId();
+                return 0;
+            }
+        }
         if (T392ResCount() != 0) { char k0[kT392KeyRoom]; if (T392Key(building, k0) != 0) T392ResErase(k0); }   /* answered: it leaves the table */
         g_t591GateMay = mayG; g_t392PopBld = building; g_t392PopTown = t; std::strncpy(g_t392PopSid, sid, 127); g_t392PopSid[127] = 0;   /* a squad refused inside for a pending note sets this building aside (T591PendingAside) */
         g_t392PopAside = 0; g_t392PopSx = s.x; g_t392PopSy = s.y; g_t392PopTid = ::GetCurrentThreadId();   /* T-392 fold: the squads made inside are this building's (T-438: not set aside) */
@@ -5954,7 +5976,7 @@ void ReportTownGen()
              + OwedReport() + TownRefillReport()
              + " pending[refused,barFliesDeferred,residentsSetAside,residentsSetAsideNoKey,residentsSetAsideWaitingNow,reofferWaitsOnNote,homesGivenAtCheck]=" + N(g_refusedPending) + "," + N(g_barFliesDeferredPending) + "," + N(g_t591PendAside) + "," + N(g_t591PendAsideNoKey) + "," + N(T591WaitingNow()) + "," + N(g_t591WaitOnNote) + "," + N(g_t591HomeGivenAtCheck) + StoreHomeReport() + T805Report() + " residentsKeylessWaits=" + N(g_t591KeylessWaits)
              + " residentsWaitWhy[listUnread,groupHomeUnread,keylessGroup,handUnread,buildingNotFound]=" + N(g_t798WaitWhy[0]) + "," + N(g_t798WaitWhy[1]) + "," + N(g_t798WaitWhy[2]) + "," + N(g_t798WaitWhy[3]) + "," + N(g_t798WaitWhy[4])
-             + " repairNobody=" + N(g_t1090RepairNobody) + " templateNobody[aside,reoffer]=" + N(g_t1090AsideNobody) + "," + N(g_t1090ReofferNobody)
+             + " repairNobody=" + N(g_t1090RepairNobody) + " residentsAlreadyHomed=" + N(g_t392SkipHomed) + " templateNobody[aside,reoffer]=" + N(g_t1090AsideNobody) + "," + N(g_t1090ReofferNobody)
              + " residentsRepaired[looked,setAside,listFull,gateShut,notPopulatable,refused]=" + N(g_t392RepairLooked) + "," + N(g_t392RepairSetAside) + "," + N(g_t392RepairListFull) + "," + N(g_t392RepairGateShut) + "," + N(g_t392RepairNotPop) + "," + N(g_t392RepairRefused)
              + " residentsGroupFaultGivenUp=" + N(g_t798GroupFaultGivenUp) + " cached[linked]=" + N((long long)g_linkedCached)
              + " mainThread=" + N((long long)g_mainThread) + (g_mainThreadFromTick ? "(tick)" : "(preload)") + " barFlies[seen=leverOff+noTown+readFault+allowed+refused+refusedUnlinked; off; drainFault; drainOddCount; budgetEntriesDropped(each 0..N squads)]=" + N(g_barFliesSeen) + "=" + N(g_barFliesLeverOff) + "+" + N(g_barFliesNoTown) + "+" + N(g_barFliesReadFault) + "+" + N(g_barFliesAllowed) + "+" + N(g_barFliesRefused) + "+" + N(g_barFliesRefusedUnlinked) + " deferredNotDrained=" + N(g_barFliesDeferred) + ";" + N(g_barFliesOff) + ";" + N(g_barFliesDrainFault) + ";" + N(g_barFliesDrainOdd) + ";" + N(g_barFliesDropped) + PerTownCounts()
