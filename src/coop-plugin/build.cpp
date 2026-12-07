@@ -180,6 +180,7 @@ namespace coop { long DoorsApplyingSet(long v); }   /* doors.cpp (T-1199 fold 1)
 #include "../common/buildwire.h"   /* build1-b: the MSG_BUILD payload */
 #include "../common/profiles.h"     /* T-1462: the Level Editor window's approved message */
 #include "../common/powerwire.h"   /* P47: POWER_STATE / POWER_ASK and their rules */
+#include "../common/gzpower.h"     /* gz-power: a teammate's outdoor copy in the town whose area holds its spot, not 'Nowhere' */
 #include "../common/farmwire.h"    /* P47: coopfarm::kProdWriter* - the production writer's three answers */
 #include "config.h"                /* P47: RoleIsSingle - a lone game runs its own power */
 #include "../common/keptwire.h"    /* KEPT: the players' kept pieces laid back into a reset world (and zonekeep.h) */
@@ -296,6 +297,7 @@ struct BdCopyTown { int rule; void* town; float dist; float off; };   /* rule co
 BdCopyTown BdCopyTownFor(int slot, int mySlot, const float* namedXZ, const float* pos, void* recordTown);
 extern long long g_ctRecordWaits;   /* T-1391 fix attempt 2: copies made in 'Nowhere' to wait for their record's outpost id */
 void BdCopyTownMade(const std::string& key, void* b, const BdCopyTown& ct, int fresh);
+void BdCopyTownAreaPick(BdCopyTown* ct, const float* pos);   /* gz-power: below, after BdCopyTownMade - the engine's own area town for a copy the owner's towns gave none */
 void BdCopyTownJudge(const std::string& key, void* builderTown, const char* road, int sw, int ownerHere);   /* T-1427 fold 1: sw coopbuild::kSw* */
 std::string BdCopyTownReportText();
 void* TlTownOfId(unsigned id, int recordOwner, int* words, int* ownerBad);   /* below, with the outposts' show code */
@@ -13952,6 +13954,10 @@ static int BdCopyOneBody(BdPending& p, int* called)
             BdLogCapped(wl);
             }
         }
+        /* gz-power: the owner's towns gave none and the record names no outpost and no town here - the town the engine itself gives
+           the spot (the nearest town whose own area holds it, player towns and shown outpost copies left out), so the copy joins the
+           grid its owner's piece is in (a piece built in an NPC town is in that town on its owner's game); none: 'Nowhere' as before */
+        if (gzpower::CopyAreaFallbackDue(ct.rule == coopbuild::kCtNowhere ? 1 : 0, furn, toMe, p.restore, recLk, recT != 0 ? 1 : 0) != 0) BdCopyTownAreaPick(&ct, pos);
         if (toMe != 0 && p.restore == 0)
         {
             if (ct.rule == coopbuild::kCtNamed || ct.rule == coopbuild::kCtNamedArea) { handTown = ct.town; handTownBy = 1; handTownRoute = (ct.rule == coopbuild::kCtNamedArea) ? 2 : 1; handTownD = ct.dist; }
@@ -28881,14 +28887,14 @@ static baseshow::PutBackTown g_pbTowns[kPutBackCap];   /* MAIN THREAD scratch */
 static void* g_pbTownPtr[kPutBackCap];
 /* keepFaction (T-1047 step 5 fold 1, when not 0): a player town of this faction is not left out (an own piece moved out of a
    non-teammate's copy may go to this player's own outpost) */
-void* BdShowPutBackTownPod(void* b, void* const* excl, int nExcl, int* wild, void* keepFaction = 0)
+/* gz-power: the same pick for a spot (x, z) - a copy not made yet (BdCopyTownAreaPick) or an existing one (TlNowhereRepair) */
+void* BdPutBackTownAtPod(float bx, float bz, void* const* excl, int nExcl, int* wild, void* keepFaction)
 {
     *wild = 0;
     void* tl = BdTownListPtr();
-    if (b == 0 || tl == 0) return 0;
+    if (tl == 0) return 0;
     __try
     {
-        const float bx = *(const float*)((const char*)b + kObjPos), bz = *(const float*)((const char*)b + kObjPos + 8);
         const char* c = (const char*)tl;
         const unsigned n = *(const unsigned*)(c + kTownListAllN);
         void* const* arr = *(void* const* const*)(c + kTownListAllArr);
@@ -28926,6 +28932,13 @@ void* BdShowPutBackTownPod(void* b, void* const* excl, int nExcl, int* wild, voi
         return w;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { *wild = 0; return 0; }
+}
+void* BdShowPutBackTownPod(void* b, void* const* excl, int nExcl, int* wild, void* keepFaction = 0)
+{
+    *wild = 0;
+    float p[3];
+    if (b == 0 || BdTwmPosPod(b, p) == 0) return 0;
+    return BdPutBackTownAtPod(p[0], p[2], excl, nExcl, wild, keepFaction);
 }
 /* the put-back's exclusions: `also` (the going town, when not 0) and every shown base's town standing here. -1 = more than cap (none
    is put back: a shown town could be chosen) */
@@ -29088,6 +29101,7 @@ void TlOwnAreaApplied(int area)
    (baseshow::OwnCheckTownAt); TlOwnCheckTick runs it only while the team list is held, as every event. MAIN THREAD */
 long long g_tlTownEvents = 0;
 long long g_tlOwnRecMoved = 0, g_tlOwnKeptLive = 0, g_tlOwnNoRecord = 0, g_tlOwnRecUnresolved = 0, g_tlOwnRestoredSkip = 0, g_tlOwnUnread = 0, g_tlOwnRowEvents = 0;   /* T-1332 */
+long long g_gzOwnMoved = 0, g_gzOwnNoArea = 0, g_gzOwnRefused = 0;   /* gz-power (3): own pieces in the wilderness town moved to their area town; no area town; pick refused */
 long long g_tlOwnKeptOverRec = 0;   /* T-1332 fold 1 (review 6a): kept over a record naming another outpost (piecerec::PieceOwnKeptOverRecord) */
 const long long kTlOwnKeptLineCap = 20;   /* its per-key line's own cap (not the shared [TOWNLINK] cap), then every 100th */
 /* T-1485 (owner 1912, log only): ONE SUMMARY LINE PER OWN-PIECE CHECK PASS (TlOwnCheckTick, from the event that owed it - an area's
@@ -29784,7 +29798,24 @@ int TlOwnOutOfOther(const std::string& key, void* b, const PcrKept& k, const std
         }
         return 0;
     }
-    if (step == piecerec::kOoNoRecord) { ++g_tlOwnNoRecord; ++g_tlPass.noRecord; return 0; }
+    int gzArea = 0;
+    if (step == piecerec::kOoNoRecord)
+    {   /* gz-power (3): no record outpost to move to - an own piece in the wilderness town takes the town the engine would give its
+           spot (the put-back pick, this player's own towns kept); none: nothing moves, as before */
+        void* wt = BdWildTownPod();
+        void* cur0 = 0;
+        const int inWild = (wt != 0 && BdTownOfWordsPod(bh, &cur0) == 1 && cur0 == wt) ? 1 : 0;
+        if (gzpower::OwnNowhereAreaDue(1, engine == piecerec::kOeNone ? 1 : 0, inWild) == 0) { ++g_tlOwnNoRecord; ++g_tlPass.noRecord; return 0; }
+        static void* gexcl[kShowExclCap];
+        const int gn = BdShowExclTowns(gexcl, kShowExclCap, 0);
+        void* at = (gn >= 0) ? BdShowPutBackTownPod(b, gexcl, gn, &wild, (void*)LocalPlayerFaction()) : 0;
+        if (gn < 0 || gzpower::CopyAreaPickUse(at != 0 ? 1 : 0, wild) == 0)
+        {
+            if (gn < 0) ++g_gzOwnRefused; else ++g_gzOwnNoArea;
+            ++g_tlOwnNoRecord; ++g_tlPass.noRecord; return 0;
+        }
+        t = at; putBack = 1; gzArea = 1;
+    }
     if (step == piecerec::kOoRestored) { ++g_tlOwnRestoredSkip; ++g_tlPass.restored; return 0; }
     if (step == piecerec::kOoUnread) { ++g_tlOwnUnread; ++g_tlRefused; ++g_tlPass.unread; return 0; }
     if (step == piecerec::kOoUnresolved)
@@ -29806,7 +29837,7 @@ int TlOwnOutOfOther(const std::string& key, void* b, const PcrKept& k, const std
         }
         return 0;
     }
-    if (step != piecerec::kOoMove && step != piecerec::kOoPutBack) return 0;   /* kOoNothing, kOoSame */
+    if (gzArea == 0 && step != piecerec::kOoMove && step != piecerec::kOoPutBack) return 0;   /* kOoNothing, kOoSame */
     if (step == piecerec::kOoPutBack)
     {
         static void* excl[kShowExclCap];
@@ -29826,6 +29857,16 @@ int TlOwnOutOfOther(const std::string& key, void* b, const PcrKept& k, const std
     if (TlRelink(key, b, t, k, bh, words, 0) != baseshow::kRelinkDone) { ++g_tlPass.refused; return 0; }   /* fold 2: a failed copy's cycle reported in it */
     if (putBack != 0) ++g_tlPass.putBack; else ++g_tlPass.moved;   /* T-1485: the pass summary */
     char line[480];
+    if (gzArea != 0)
+    {   /* gz-power (3): the own mark right after (TlOwnMark -> TlFactMark) writes this town's fact into the record; the copies follow it */
+        ++g_gzOwnMoved;
+        unsigned long long setN = 0;
+        const int inSet = BdTownUpdateSetPod(t, &setN);
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] gz-power own key=%.63s stood in '%.60s' (the wilderness town, whose grid never runs) and its record names no outpost - moved to '%.60s', the town whose area holds its spot (in the update set: %s); gzOwnMoved=%lld",
+                    key.c_str(), was.c_str(), BdTownName(t).c_str(), inSet == 1 ? "yes" : inSet == 0 ? "NO" : "unread", g_gzOwnMoved);
+        DebugLog(line);
+        return 1;
+    }
     if (engine == piecerec::kOeOtherCopy)
     {
         ++g_tlOwnMoved;
@@ -30281,6 +30322,92 @@ void TlOwedTick(int mySlot)
 
    here linked by its record (at most kTownLinksPerLook relinks a look; the rest at the next). Fold 2: the own pieces are not looked
    at here - TlOwnCheckTick, on events */
+/* gz-power (src/common/gzpower.h): THE COPIES IN 'NOWHERE' WHOSE RECORD NAMES NO TOWN, at the 5 s record look. A copy of another player's
+   outdoor piece made before the area fix (or kept so by a save) stands in the wilderness town, whose grid never runs, while its owner's
+   engine has it in the town whose area holds its spot: it is moved there through the record link's own relink (TlRelink: the power
+   cycle leaves the old grid and joins the new one). Only a record that names no town at all - a record naming an outpost, a world town
+   or 'Nowhere' is the record link's (TlApplyPiece) and is never overruled here. A copy found already in a town, or whose spot no town's
+   area holds, or that stands inside a building, is not looked at again until its record's generation or its area's load changes
+   (g_gzNrMemo; an area loaded again makes its pieces anew). Shares the look's write budget
+   (*writes, kTownLinksPerLook). MAIN THREAD */
+long long g_gzAreaMade = 0, g_gzAreaNone = 0, g_gzAreaRefused = 0;   /* creation: copies made in the area town; area picks with no town ('Nowhere' kept); picks refused (too many shown towns) */
+long long g_gzNrMoved = 0, g_gzNrNotWild = 0, g_gzNrNoArea = 0, g_gzNrFailed = 0, g_gzNrLines = 0;   /* the look: moved, already in a town, no area town, relink not done */
+struct GzNrMemo { unsigned gen; unsigned load; GzNrMemo() : gen(0u), load(0u) {} };
+std::map<std::string, GzNrMemo> g_gzNrMemo;   /* MAIN THREAD: key -> the record generation and the area load it was last judged with (no move due) */
+const size_t kGzNrMemoCap = 8192;
+const long long kGzNrLineCap = 40;
+void TlNowhereRepair(int mySlot, int* writes)
+{
+    void* const wildTown = BdWildTownPod();
+    if (wildTown == 0) return;
+    int nExcl = -2;   /* the shown towns, read at the first copy that needs them */
+    static void* excl[kShowExclCap];
+    for (std::map<std::string, PcrKept>::const_iterator it = g_pcrKept.begin(); it != g_pcrKept.end(); ++it)
+    {
+        const PcrKept& k = it->second;
+        if (k.h.ownerSlot < 0 || k.h.ownerSlot == mySlot || TlRecordNamesTown(k.b.live) != 0) continue;   /* the cheap tests first */
+        const int removed = (k.h.flags & piecerec::kPrFlagRemoved) != 0 ? 1 : 0;
+        const int c = PcrSecOfId(it->first);
+        const int applied = (c >= 0 && c < coopbuild::kBuildZoneSectorCells && g_pcaDone[c] != 0) ? 1 : 0;
+        if (removed != 0 || applied == 0) continue;
+        const unsigned load = g_pcaLoadN[c];
+        std::map<std::string, GzNrMemo>::const_iterator mo = g_gzNrMemo.find(k.h.key);
+        if (gzpower::NowhereRepairLookAgain(mo != g_gzNrMemo.end() ? 1 : 0, mo != g_gzNrMemo.end() ? mo->second.gen : 0u, k.h.generation,
+                                            (mo != g_gzNrMemo.end() && mo->second.load == load) ? 1 : 0) == 0) continue;
+        std::map<std::string, BdReg>::iterator row = g_reg.find(k.h.key);
+        if (row == g_reg.end() || row->second.removed != 0) continue;
+        int tv = 0;
+        void* b = BdFindPiece(k.h.key, row->second, &tv);
+        if (b == 0) continue;
+        const int top = BdBuildingTopLevelPod(b);
+        int bh[5] = { 0, 0, 0, 0, 0 };
+        void* cur = 0;
+        const int inWild = (top == 1 && BdBuildingTownHandPod(b, bh) != 0 && BdTownOfWordsPod(bh, &cur) == 1 && cur == wildTown) ? 1 : 0;
+        void* t = 0;
+        if (inWild != 0)
+        {
+            if (*writes >= kTownLinksPerLook) return;   /* the write budget is spent: the rest at the next look */
+            if (nExcl == -2) nExcl = BdShowExclTowns(excl, kShowExclCap, 0);
+            if (nExcl < 0) { ++g_gzAreaRefused; return; }   /* more shown towns than the cap: one could be chosen - nothing moves */
+            float p[3];
+            int wild = 0;
+            if (BdTwmPosPod(b, p) != 0) t = BdPutBackTownAtPod(p[0], p[2], excl, nExcl, &wild, 0);
+            if (gzpower::CopyAreaPickUse(t != 0 ? 1 : 0, wild) == 0) t = 0;
+        }
+        const int step = gzpower::NowhereRepairStep(removed, applied, 1, 0, top, inWild, t != 0 ? 1 : 0);
+        if (step != gzpower::kNrMove)
+        {   /* no move due: remembered (an unread piece is not - it is looked at again at the next look) */
+            if (step == gzpower::kNrNotWild) ++g_gzNrNotWild; else if (step == gzpower::kNrNoArea) ++g_gzNrNoArea;
+            if (top < 0) continue;
+            if (g_gzNrMemo.size() >= kGzNrMemoCap) g_gzNrMemo.clear();
+            GzNrMemo& m = g_gzNrMemo[k.h.key];
+            m.gen = k.h.generation; m.load = load;
+            continue;
+        }
+        int words[5] = { 0, 0, 0, 0, 0 };
+        float tp[3]; void* tf = 0;
+        if (BdTownReadPod(t, tp, words, &tf) == 0) { ++g_gzNrFailed; continue; }
+        ++*writes;
+        if (TlRelink(k.h.key, b, t, k, bh, words, 0) != baseshow::kRelinkDone)
+        {   /* TlRelink says and remembers a failed copy; not tried here again until its record or its area's load changes */
+            ++g_gzNrFailed;
+            if (g_gzNrMemo.size() >= kGzNrMemoCap) g_gzNrMemo.clear();
+            GzNrMemo& m = g_gzNrMemo[k.h.key];
+            m.gen = k.h.generation; m.load = load;
+            continue;
+        }
+        ++g_gzNrMoved;
+        g_gzNrMemo.erase(k.h.key);
+        if (g_gzNrLines < kGzNrLineCap || g_gzNrMoved % 100 == 0)
+        {
+            ++g_gzNrLines;
+            char line[520];
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] gz-power copy key=%.63s of slot %d stood in 'Nowhere' (whose grid never runs) and its record names no town - %s '%.60s' (words %d/%d/%d/%d/%d), the grid its owner's piece is in; gzNowhereMoved=%lld",
+                        k.h.key.c_str(), k.h.ownerSlot, gzpower::NowhereRepairWord(step), BdTownName(t).c_str(), words[0], words[1], words[2], words[3], words[4], g_gzNrMoved);
+            DebugLog(std::string(line));
+        }
+    }
+}
 void TlTick()
 {
     const int ready = (!EngineWritesBlocked() && BdOnMain() != 0 && g_showSaveHeld == 0 && BdShowSavePending() == 0) ? 1 : 0;
@@ -30316,6 +30443,7 @@ void TlTick()
     }
     g_tlRoad = kTlRoadDrain;
     TlFactLookEnd();
+    if (writes < kTownLinksPerLook) TlNowhereRepair(mySlot, &writes);   /* gz-power: the copies in 'Nowhere' whose record names no town */
 }
 /* world teardown (BuildForgetWorld): the link marks and the look's clock belong to the world going away (the own rows stay with
    their link - g_tlOwnRowsLink; the discovered set is the next world's save's, taken at its first apply) */
@@ -30333,6 +30461,7 @@ void TlForgetWorld()
     g_tlAt = 0;
     g_tlOwed.clear(); g_tlOwedSince.clear(); g_tlOwedLook.clear();   /* T-1442 step 4: the owed outpost ids were this world's copies */
     g_tlFails.clear();                          /* fold 2: the failed copies were this world's pieces */
+    g_gzNrMemo.clear();                         /* gz-power: the judged copies were this world's pieces */
     baseshow::OwnCheckForgetWorld(&g_tlOwn);    /* fold 2: the next world's areas owed as their records are applied */
     TlOwnCarryForgetWorld();                    /* T-1455 review L2: the hook's queued areas were this world's */
 }
@@ -30414,6 +30543,9 @@ void TlReport()
     DebugLog(std::string(line));
     _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] REPORT townLinkOwnPass[passes,notable,quiet,lines]=%lld,%lld,%lld,%lld (T-1485: the own-piece check's pass summaries; the first %lld notable in full, then every %lld-th)",
                 g_tlPassN, g_tlPassNotable, g_tlPassQuiet, g_tlPassLines, kTlPassLineCap, kTlPassLineEvery);
+    DebugLog(std::string(line));
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] REPORT gzArea[copiesMade,noAreaTown,refused]=%lld,%lld,%lld gzNowhere[moved,notWild,noAreaTown,failed]=%lld,%lld,%lld,%lld gzOwn[moved,noAreaTown,refused]=%lld,%lld,%lld (gz-power: a teammate's outdoor copy in the town whose area holds its spot, not 'Nowhere')",
+                g_gzAreaMade, g_gzAreaNone, g_gzAreaRefused, g_gzNrMoved, g_gzNrNotWild, g_gzNrNoArea, g_gzNrFailed, g_gzOwnMoved, g_gzOwnNoArea, g_gzOwnRefused);
     DebugLog(std::string(line));
     _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNLINK] REPORT townCarry[queued,copySkip,offGrid,hookSeen,hookSame,hookOffMain,hookCells,hookNoArea,hook]=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d (T-1455)",
                 g_tcQueued, g_tcCopySkip, g_tcOffGrid, (long long)::InterlockedCompareExchange64(&g_tcHookSeen, 0, 0), (long long)::InterlockedCompareExchange64(&g_tcHookSame, 0, 0),
@@ -32756,10 +32888,16 @@ BdCopyTown BdCopyTownFor(int slot, int mySlot, const float* namedXZ, const float
     }
     return r;
 }
+/* gz-power: the copy-town rule's words, gzpower::kCtArea beside coopbuild's five */
+const char* BdCtRuleWord(int rule)
+{
+    if (rule == gzpower::kCtArea) return "the town whose own area holds the spot (the engine's own pick, player towns left out)";
+    return coopbuild::CopyTownRuleWord(rule);
+}
 void BdCopyTownMade(const std::string& key, void* b, const BdCopyTown& ct, int fresh)
 {
     if (b == 0) return;
-    if (ct.rule >= 0 && ct.rule < 5) ++g_ctRule[ct.rule];
+    if (ct.rule >= 0 && ct.rule < 5) ++g_ctRule[ct.rule];   /* gzpower::kCtArea is counted by BdCopyTownAreaPick (g_gzAreaMade) */
     /* T-1427 fold 1: the copy's town is read from its own town words (what createBuilding set), never the engine's name lookup - that
        one gives a building in 'Nowhere' the nearest town's name, so 'Nowhere' would never read as taken */
     int bh[5] = { 0, 0, 0, 0, 0 }, ch[5] = { 0, 0, 0, 0, 0 };
@@ -32788,10 +32926,26 @@ void BdCopyTownMade(const std::string& key, void* b, const BdCopyTown& ct, int f
     const std::string engWas = (over == 0) ? std::string() : " (the engine's: '" + engine.substr(0, 60) + "')";
     char line[760];
     _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNSTORE] copy key=%.63s created in town '%.60s' - rule: %s (dist %.0f%s)%s%s; area first-time flag %d",
-                key.c_str(), mk.name.c_str(), coopbuild::CopyTownRuleWord(ct.rule), ct.dist, ct.town == 0 ? ", 'Nowhere' did not read - the engine's own pick" : "",
+                key.c_str(), mk.name.c_str(), BdCtRuleWord(ct.rule), ct.dist, ct.town == 0 ? ", 'Nowhere' did not read - the engine's own pick" : "",
                 over == 0 ? "" : (over > 0 ? " - the engine had put it elsewhere, the chosen town written" : " - the engine had put it elsewhere, the write FAILED"),
                 engWas.c_str(), fresh);
     RateLogOut(sw_qd, line);
+}
+/* gz-power (src/common/gzpower.h): the copy the owner's towns gave none (rule 'Nowhere', its record naming no outpost and no town here)
+   is made in the town the engine itself gives its spot - the nearest town whose own area holds it, every player town and every shown
+   outpost copy left out (BdPutBackTownAtPod, baseshow::PutBackPick) - so it joins the grid its owner's piece is in; no such town, or the
+   pick refused: ct is left as it was ('Nowhere'). MAIN THREAD */
+void BdCopyTownAreaPick(BdCopyTown* ct, const float* pos)
+{
+    if (ct == 0 || pos == 0) return;
+    static void* excl[kShowExclCap];
+    const int nExcl = BdShowExclTowns(excl, kShowExclCap, 0);
+    if (nExcl < 0) { ++g_gzAreaRefused; return; }   /* more shown towns than the cap: one could be chosen - 'Nowhere' kept */
+    int wild = 0;
+    void* t = BdPutBackTownAtPod(pos[0], pos[2], excl, nExcl, &wild, 0);
+    if (gzpower::CopyAreaPickUse(t != 0 ? 1 : 0, wild) == 0) { ++g_gzAreaNone; return; }
+    ct->rule = gzpower::kCtArea; ct->town = t; ct->dist = BdTownDistXZ(t, pos); ct->off = -1.0f;
+    ++g_gzAreaMade;
 }
 /* T-1427 fold 1: the builder's town for a copy still to be compared (the record's town - outpost or town fact - or the [SHOW] link
    step's outpost): MATCH / DIFFER said, every DIFFER switched by the caller (sw: what its switch did) - one still owed (refused,
@@ -32818,7 +32972,7 @@ void BdCopyTownJudge(const std::string& key, void* builderTown, const char* road
     ++g_ctLines;
     char line[900];
     _snprintf_s(line, sizeof(line), _TRUNCATE, "[TOWNSTORE] copy key=%.63s: the builder's town '%.60s' (%s) against its creation town '%.60s' (rule: %s; made: %s): %s;%s",
-                key.c_str(), BdTownName(builderTown).c_str(), road, mk.name.c_str(), coopbuild::CopyTownRuleWord(mk.rule),
+                key.c_str(), BdTownName(builderTown).c_str(), road, mk.name.c_str(), BdCtRuleWord(mk.rule),
                 mk.made == coopbuild::kCmTook ? "the given town taken" : mk.made == coopbuild::kCmWritten ? "the engine overrode it, the given town written"
                 : mk.made == coopbuild::kCmWriteFailed ? "the engine overrode it, the write FAILED" : "the engine's own pick",
                 coopbuild::CopyTownJudgeWord(step), BdCopyTownReportText().c_str());
@@ -36496,6 +36650,7 @@ std::map<std::string, PwDiag> g_pwDiag;   /* MAIN THREAD: by piece key */
 const size_t kPwDiagCap = 4096;
 const DWORD kPwDiagPruneMs = 600000;      /* a key not seen this long is dropped when the table is full */
 long long g_pwVerdictChanges = 0, g_pwVerdictOwned = 0, g_pwVerdictFirst = 0, g_pwFrozenStarts = 0, g_pwFrozenQuiet = 0, g_pwDiagFull = 0;
+long long g_pwFrozenOffNet = 0;   /* gz-power: frozen-too-long pieces off the power network with no stocks - not said (gzpower::FrozenWorthSaying) */
 int g_pwDiagFrozenNow = 0, g_pwDiagQuietNow = 0;   /* PowerDiagToken's last count on the main thread */
 const char* PwDiagWhy(int why)
 {
@@ -36587,11 +36742,14 @@ void PwDiagDecided(void* b, const PwRow& r, DWORD now)
     const unsigned int sinceValue = (d.valueHave != 0) ? (unsigned int)(now - d.valueAt) : 0u;
     if (powerwire::PowerFrozenQuiet(r.writer, frozenMs, d.valueHave, sinceValue) == 0) return;
     d.quietSaid = 1;
-    ++g_pwFrozenQuiet;
-    if (powerwire::PowerDiagSay(g_pwFrozenQuiet, powerwire::kPowerDiagFrozenCap, powerwire::kPowerDiagEvery) == 0) return;
     PwPod p;
     std::memset(&p, 0, sizeof p);
     const int rd = PwRead(b, r.prod, &p);
+    /* gz-power: a piece off the power network with no input stocks (a bed, a basket) - its writer never sends anything for it and no
+       grid reads it, so 'no value from its writer' says nothing: counted only (gzpower::FrozenWorthSaying) */
+    if (gzpower::FrozenWorthSaying(BdPowerNetPod(b), rd != 0 ? p.n : 0) == 0) { ++g_pwFrozenOffNet; return; }
+    ++g_pwFrozenQuiet;
+    if (powerwire::PowerDiagSay(g_pwFrozenQuiet, powerwire::kPowerDiagFrozenCap, powerwire::kPowerDiagEvery) == 0) return;
     char last[48], line[640];
     if (d.valueHave != 0) _snprintf_s(last, sizeof(last), _TRUNCATE, "%u s ago", sinceValue / 1000u);
     else _snprintf_s(last, sizeof(last), _TRUNCATE, "none this launch");
@@ -38144,8 +38302,8 @@ std::string PowerDiagToken()
         g_pwDiagFrozenNow = fz; g_pwDiagQuietNow = qt;
     }
     char t[200];
-    _snprintf_s(t, sizeof(t), _TRUNCATE, "powerDiag[frozenNow,frozenQuietNow,verdictChanges,frozenQuiet]=%d,%d,%lld,%lld",
-                g_pwDiagFrozenNow, g_pwDiagQuietNow, g_pwVerdictChanges, g_pwFrozenQuiet);
+    _snprintf_s(t, sizeof(t), _TRUNCATE, "powerDiag[frozenNow,frozenQuietNow,verdictChanges,frozenQuiet]=%d,%d,%lld,%lld frozenOffNet=%lld",
+                g_pwDiagFrozenNow, g_pwDiagQuietNow, g_pwVerdictChanges, g_pwFrozenQuiet, g_pwFrozenOffNet);
     return std::string(t);
 }
 

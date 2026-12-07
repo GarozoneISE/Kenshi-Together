@@ -55931,6 +55931,16 @@ const TestRow kTests[] =
     , { "ap_stance_let_through", t_ap_stance_let_through }   /* animparity 3: a stance chooser's stance of an owner out of combat */
     , { "ap_hands_probe", t_ap_hands_probe }   /* animparity 4 (probe): an unarmed owner's copy in combat - fists or nothing */
     , { "ap_wiring", t_ap_wiring }   /* animparity 1-4: the plugin's wiring */
+    , { "gz_power_copy_area", t_gz_power_copy_area }   /* gz-power: a teammate's outdoor copy in the town whose area holds its spot, not 'Nowhere' */
+    , { "gz_power_nowhere_repair", t_gz_power_nowhere_repair }   /* gz-power: an existing copy in 'Nowhere' moved by the record look */
+    , { "gz_power_frozen_diag", t_gz_power_frozen_diag }   /* gz-power: no frozen line for a bed or a basket */
+    , { "gz_power_wiring", t_gz_power_wiring }   /* gz-power: the plugin's wiring */
+    , { "gz_power_own_nowhere", t_gz_power_own_nowhere }   /* gz-power (3): the owner's own piece out of 'Nowhere' to its area town */
+    , { "gz_theft_judge", t_gz_theft_judge }   /* gz-theft: which take from an NPC box another game writes is rolled */
+    , { "gz_theft_outcome", t_gz_theft_outcome }   /* gz-theft: caught refused, not caught taken and marked */
+    , { "gz_theft_thief_side", t_gz_theft_thief_side }   /* gz-theft: the thief's game leaves the roll to the box's writer */
+    , { "gz_theft_roll_entry", t_gz_theft_roll_entry }   /* gz-theft: the roll's entry, its prologue, the slot check */
+    , { "gz_theft_wiring", t_gz_theft_wiring }   /* gz-theft: the plugin's wiring */
 };
 
 }   /* namespace suite */

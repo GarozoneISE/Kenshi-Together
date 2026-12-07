@@ -10231,3 +10231,311 @@ void t_ap_wiring()
         Fail("ap4 wiring: the copy probe acts on the copy");
 }
 }   /* namespace suite */
+
+/* ---- gz-power (2026-12-07, src/common/gzpower.h): a teammate's powered piece out of its town's grid on this game -------------- */
+/* The report: "the level 3 research bench will not take power from the town or from anything else, even our own". Host log: the
+   friend's Research Bench III (2079-gamedata.base@20,32, outdoors in the Hub) was copied into 'Nulle Part' ('Nowhere', not in the
+   grid-update set) while the friend's game has it in 'The Hub' and the friend's generator copy (inside his house) is in 'Le Hub'.
+   A copy the owner's towns give none now takes the town whose own area holds its spot (the engine's own pick), and an existing copy
+   in 'Nowhere' whose record names no town is moved there at the record look. */
+#include "../common/gzpower.h"
+namespace suite {
+void t_gz_power_copy_area()
+{
+    namespace gp = gzpower;
+    namespace cb = coopbuild;
+    /* CopyAreaFallbackDue(ruleNowhere, furn, toMe, restore, recordLink, recordTownHere) */
+    if (gp::CopyAreaFallbackDue(1, 0, 0, 0, 0u, 0) != 1) Fail("gz-power: a teammate's outdoor copy the owner's towns gave none asks the area pick");
+    if (gp::CopyAreaFallbackDue(0, 0, 0, 0, 0u, 0) != 0) Fail("gz-power: a copy an owner's town took (record / named / near) asked the area pick");
+    if (gp::CopyAreaFallbackDue(1, 1, 0, 0, 0u, 0) != 0) Fail("gz-power: an interior piece (its host's town rules it) asked the area pick");
+    if (gp::CopyAreaFallbackDue(1, 0, 1, 0, 0u, 0) != 0) Fail("gz-power: a piece handed to this game (T-923's own rule) asked the area pick");
+    if (gp::CopyAreaFallbackDue(1, 0, 0, 1, 0u, 0) != 0) Fail("gz-power: this game's own rebuilt piece (T-1158 step 6) asked the area pick");
+    if (gp::CopyAreaFallbackDue(1, 0, 0, 0, 7u, 0) != 0) Fail("gz-power: a record naming an outpost not here yet lost its wait in 'Nowhere' (T-1391)");
+    if (gp::CopyAreaFallbackDue(1, 0, 0, 0, 0u, 1) != 0) Fail("gz-power: a record naming a town here was overruled by the area pick");
+    int due = 0;
+    for (int a = 0; a < 2; ++a) for (int f = 0; f < 2; ++f) for (int t = 0; t < 2; ++t) for (int r = 0; r < 2; ++r) for (int l = 0; l < 2; ++l) for (int h = 0; h < 2; ++h)
+        due += gp::CopyAreaFallbackDue(a, f, t, r, (unsigned)l * 3u, h);
+    if (due != 1) Fail("gz-power: the area pick is asked in exactly one case");
+    /* CopyAreaPickUse(found, wild): only a town that is not 'Nowhere' changes the copy's town */
+    if (gp::CopyAreaPickUse(1, 0) != 1 || gp::CopyAreaPickUse(1, 1) != 0 || gp::CopyAreaPickUse(0, 0) != 0 || gp::CopyAreaPickUse(0, 1) != 0)
+        Fail("gz-power: the area pick's answer - a town used, 'Nowhere' or none leaves the rule's 'Nowhere'");
+    /* the rule is new beside coopbuild's five (build.cpp BdCtRuleWord words it; coopbuild's own words do not know it) */
+    if (gp::kCtArea <= cb::kCtNear || gp::kCtArea == cb::kCtNowhere || std::string(cb::CopyTownRuleWord(gp::kCtArea)) != "?")
+        Fail("gz-power: kCtArea collides with a coopbuild rule");
+    /* the log's case: the friend has no outpost here - no candidate at all, so CopyTownChoose gives 'Nowhere', and the pick is asked */
+    int pick = 7;
+    const float spot[2] = { -51369.6f, 3838.2f };   /* the bench, 2079-gamedata.base@20,32@-513696,38382 */
+    if (cb::CopyTownChoose(0, 0, 0, spot, 50.0f, 5000.0f, &pick) != cb::kCtNowhere || pick != -1) Fail("gz-power: no owner town - CopyTownChoose's 'Nowhere'");
+    if (gp::CopyAreaFallbackDue(1, 0, 0, 0, 0u, 0) != 1) Fail("gz-power: the bench's case asks the area pick");
+    /* the area pick itself is the put-back's (baseshow::PutBackPick): the Hub (a world town, radius 1500, its centre 986.5 from the
+       bench as the friend's log measures it) is chosen; this player's own outpost nearer the spot is a player town, left out; a shown
+       outpost copy is excluded; a spot outside every area gives none ('Nowhere') */
+    baseshow::PutBackTown tw[3];
+    std::memset(tw, 0, sizeof tw);
+    tw[0].radius = 1500.0f; tw[0].d2 = 986.5f * 986.5f;                        /* The Hub */
+    tw[1].playerTown = 1; tw[1].radius = 3000.0f; tw[1].d2 = 100.0f * 100.0f;  /* this player's own outpost, nearer */
+    tw[2].excluded = 1; tw[2].radius = 3000.0f; tw[2].d2 = 50.0f * 50.0f;      /* a teammate's shown outpost copy */
+    if (baseshow::PutBackPick(tw, 3) != 0) Fail("gz-power: the area pick does not give the world town whose area holds the bench");
+    tw[0].d2 = 1600.0f * 1600.0f;
+    if (baseshow::PutBackPick(tw, 3) != -1) Fail("gz-power: a spot outside every world town's area got a town (the engine gives 'Nowhere')");
+}
+void t_gz_power_nowhere_repair()
+{
+    namespace gp = gzpower;
+    /* NowhereRepairStep(removed, areaApplied, ownerOther, recordNamesTown, topLevel, inWild, areaTown) */
+    if (gp::NowhereRepairStep(0, 1, 1, 0, 1, 1, 1) != gp::kNrMove) Fail("gz-power: a teammate's outdoor copy in 'Nowhere' with an area town is not moved");
+    if (gp::NowhereRepairStep(0, 1, 1, 0, 1, 1, 0) != gp::kNrNoArea) Fail("gz-power: a copy whose spot no town's area holds was moved");
+    if (gp::NowhereRepairStep(0, 1, 1, 0, 1, 0, 1) != gp::kNrNotWild) Fail("gz-power: a copy already in a town was moved");
+    if (gp::NowhereRepairStep(1, 1, 1, 0, 1, 1, 1) != gp::kNrSkip) Fail("gz-power: a removal mark's piece was moved");
+    if (gp::NowhereRepairStep(0, 0, 1, 0, 1, 1, 1) != gp::kNrSkip) Fail("gz-power: a copy moved before its area's records were applied");
+    if (gp::NowhereRepairStep(0, 1, 0, 0, 1, 1, 1) != gp::kNrSkip) Fail("gz-power: this game's own piece was moved (its engine's link rules here)");
+    if (gp::NowhereRepairStep(0, 1, 1, 0, 0, 1, 1) != gp::kNrSkip || gp::NowhereRepairStep(0, 1, 1, 0, -1, 1, 1) != gp::kNrSkip)
+        Fail("gz-power: a piece inside a building (or unread) was moved");
+    /* a record that names a town - an outpost, a world town or 'Nowhere' itself - is the record link's, never overruled */
+    for (int t = -1; t < 2; ++t) for (int w = 0; w < 2; ++w) for (int a = 0; a < 2; ++a)
+        if (gp::NowhereRepairStep(0, 1, 1, 1, t, w, a) != gp::kNrSkip) Fail("gz-power: a record naming its town was overruled");
+    int moves = 0;
+    for (int r = 0; r < 2; ++r) for (int ap = 0; ap < 2; ++ap) for (int o = 0; o < 2; ++o) for (int n = 0; n < 2; ++n) for (int t = -1; t < 2; ++t) for (int w = 0; w < 2; ++w) for (int a = 0; a < 2; ++a)
+        if (gp::NowhereRepairStep(r, ap, o, n, t, w, a) == gp::kNrMove) ++moves;
+    if (moves != 1) Fail("gz-power: the repair moves a copy in exactly one case");
+    /* the memo: judged once per record generation and area load */
+    if (gp::NowhereRepairLookAgain(0, 0u, 5u, 0) != 1) Fail("gz-power: a copy never judged was not looked at");
+    if (gp::NowhereRepairLookAgain(1, 5u, 5u, 1) != 0) Fail("gz-power: a judged copy was looked at again with nothing changed");
+    if (gp::NowhereRepairLookAgain(1, 5u, 6u, 1) != 1) Fail("gz-power: a new record generation did not bring the copy back");
+    if (gp::NowhereRepairLookAgain(1, 5u, 5u, 0) != 1) Fail("gz-power: an area loaded again did not bring its copies back");
+    for (int s = gp::kNrSkip; s <= gp::kNrMove; ++s) if (std::string(gp::NowhereRepairWord(s)) == "?") Fail("gz-power: a repair step has no words");
+}
+void t_gz_power_frozen_diag()
+{
+    namespace gp = gzpower;
+    namespace pw = powerwire;
+    /* the pieces of the log, with Rebirth's values (rebirth.mod: Research Bench III power output -10, Small Generator +40; a bed,
+       a basket: none) */
+    const int bed = pw::PowerOnNetwork(0.0f, 0.0f), bench = pw::PowerOnNetwork(-10.0f, 0.0f), gen = pw::PowerOnNetwork(40.0f, 0.0f);
+    if (bed != 0 || bench != 1 || gen != 1) Fail("gz-power: PowerOnNetwork no longer tells a bed from a bench and a generator");
+    if (gp::FrozenWorthSaying(bed, 0) != 0) Fail("gz-power: a bed with no stocks still says 'frozen, no value from its writer' (its writer never sends one)");
+    if (gp::FrozenWorthSaying(bench, 0) != 1 || gp::FrozenWorthSaying(gen, 1) != 1) Fail("gz-power: a power piece's frozen line was silenced");
+    if (gp::FrozenWorthSaying(bed, 1) != 1) Fail("gz-power: a piece off the network that carries stocks was silenced (its stocks go in POWER_STATE)");
+    if (gp::FrozenWorthSaying(-1, 0) != 1) Fail("gz-power: an unread network test silenced the line (unread counts as on)");
+    /* the same rule as the writer's send (PowerStateCarries) for the read values */
+    for (int n = -1; n < 2; ++n) for (int s = 0; s < 3; ++s)
+        if (n >= 0 && gp::FrozenWorthSaying(n, s) != pw::PowerStateCarries(n, s)) Fail("gz-power: the frozen rule and the writer's send rule disagree");
+}
+void t_gz_power_wiring()
+{
+    const std::string src = T313ReadFile("../coop-plugin/build.cpp");
+    if (src.empty()) { Fail("gz-power wiring: build.cpp not readable"); return; }
+    const char* const need[] = {
+        "#include \"../common/gzpower.h\"",
+        "void BdCopyTownAreaPick(BdCopyTown* ct, const float* pos);",
+        "if (gzpower::CopyAreaFallbackDue(ct.rule == coopbuild::kCtNowhere ? 1 : 0, furn, toMe, p.restore, recLk, recT != 0 ? 1 : 0) != 0) BdCopyTownAreaPick(&ct, pos);",
+        "void* t = BdPutBackTownAtPod(pos[0], pos[2], excl, nExcl, &wild, 0);",
+        "ct->rule = gzpower::kCtArea; ct->town = t;",
+        "return BdPutBackTownAtPod(p[0], p[2], excl, nExcl, wild, keepFaction);",
+        "if (writes < kTownLinksPerLook) TlNowhereRepair(mySlot, &writes);",
+        "if (k.h.ownerSlot < 0 || k.h.ownerSlot == mySlot || TlRecordNamesTown(k.b.live) != 0) continue;",
+        "if (TlRelink(k.h.key, b, t, k, bh, words, 0) != baseshow::kRelinkDone)",
+        "g_gzNrMemo.clear();                         /* gz-power",
+        "if (gzpower::FrozenWorthSaying(BdPowerNetPod(b), rd != 0 ? p.n : 0) == 0) { ++g_pwFrozenOffNet; return; }",
+        "BdCtRuleWord(ct.rule)",
+        "BdCtRuleWord(mk.rule)",
+        "[TOWNLINK] REPORT gzArea[copiesMade,noAreaTown,refused]",
+    };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (src.find(need[i]) == std::string::npos) Fail(std::string("gz-power wiring: missing in build.cpp: ") + need[i]);
+    /* the creation call sits after the T-1391 wait and before the handed-piece step; the repair after the record walk's look end */
+    const size_t w0 = src.find("ctRecordWaits=%lld\""), c0 = src.find("gzpower::CopyAreaFallbackDue("), h0 = src.find("if (toMe != 0 && p.restore == 0)", c0 == std::string::npos ? 0 : c0);
+    if (w0 == std::string::npos || c0 == std::string::npos || h0 == std::string::npos || !(w0 < c0 && h0 - c0 < 400)) Fail("gz-power wiring: the area pick is not between the T-1391 wait and the handed-piece step");
+    const size_t le = src.find("    TlFactLookEnd();"), nr = src.find("TlNowhereRepair(mySlot, &writes);");
+    if (le == std::string::npos || nr == std::string::npos || !(le < nr) || nr - le > 200) Fail("gz-power wiring: the repair does not follow the record walk");
+    /* the frozen gate comes before the frozen count and its line */
+    const size_t fg = src.find("gzpower::FrozenWorthSaying(BdPowerNetPod(b)"), fq = src.find("++g_pwFrozenQuiet;", fg == std::string::npos ? 0 : fg);
+    if (fg == std::string::npos || fq == std::string::npos || fq - fg > 300) Fail("gz-power wiring: the frozen gate is not right before the frozen count");
+}
+void t_gz_power_own_nowhere()
+{
+    namespace gp = gzpower;
+    namespace pr = piecerec;
+    /* the friend's report log 2026-12-07: his own bench stood in 'Nowhere' (no outpost, record fact 'Nowhere'); the own-piece check's
+       step gives kOoNoRecord for it (stood in noTown, did noRecord) - the area town is now taken */
+    const int step = pr::PieceOwnOutStep(0, 1, pr::kOeNone, 0, 0u, 0, 0);
+    if (step != pr::kOoNoRecord) Fail("gz-power own: PieceOwnOutStep no longer gives kOoNoRecord for an own piece in 'Nowhere' with no outpost record");
+    if (gp::OwnNowhereAreaDue(step == pr::kOoNoRecord ? 1 : 0, 1, 1) != 1) Fail("gz-power own: the bench's case does not take its area town");
+    if (gp::OwnNowhereAreaDue(1, 1, 0) != 0) Fail("gz-power own: a piece in a dead town (not the wilderness town) was moved");
+    if (gp::OwnNowhereAreaDue(1, 0, 1) != 0) Fail("gz-power own: a piece the engine has in a live town was moved");
+    if (gp::OwnNowhereAreaDue(0, 1, 1) != 0) Fail("gz-power own: a piece with a record outpost (or restored, kept, unread) was moved by the area pick");
+    /* a world town (the Hub) with no outpost record: kOoNoRecord too, but the engine's link stands - no loop after the move */
+    if (pr::PieceOwnOutStep(0, 1, pr::kOeWorld, 0, 0u, 0, 0) != pr::kOoNoRecord || gp::OwnNowhereAreaDue(1, 0, 0) != 0)
+        Fail("gz-power own: a piece moved into the Hub would be judged again");
+    /* the steps before it are unchanged: a restored piece, an own live town, a piece inside a building */
+    if (pr::PieceOwnOutStep(0, 1, pr::kOeNone, 1, 0u, 0, 0) != pr::kOoRestored || pr::PieceOwnOutStep(0, 1, pr::kOeOwnLive, 0, 0u, 0, 0) != pr::kOoKeep
+        || pr::PieceOwnOutStep(0, 0, pr::kOeNone, 0, 0u, 0, 0) != pr::kOoNothing)
+        Fail("gz-power own: the own-piece step's earlier answers changed");
+    int due = 0;
+    for (int a = 0; a < 2; ++a) for (int e = 0; e < 2; ++e) for (int w = 0; w < 2; ++w) due += gp::OwnNowhereAreaDue(a, e, w);
+    if (due != 1) Fail("gz-power own: the area town is taken in exactly one case");
+    /* the wiring (build.cpp TlOwnOutOfOther): the area pick in the no-record step, its relink logged, the report counters */
+    const std::string src = T313ReadFile("../coop-plugin/build.cpp");
+    if (src.empty()) { Fail("gz-power own wiring: build.cpp not readable"); return; }
+    const char* const need[] = {
+        "if (gzpower::OwnNowhereAreaDue(1, engine == piecerec::kOeNone ? 1 : 0, inWild) == 0) { ++g_tlOwnNoRecord; ++g_tlPass.noRecord; return 0; }",
+        "void* at = (gn >= 0) ? BdShowPutBackTownPod(b, gexcl, gn, &wild, (void*)LocalPlayerFaction()) : 0;",
+        "t = at; putBack = 1; gzArea = 1;",
+        "if (gzArea == 0 && step != piecerec::kOoMove && step != piecerec::kOoPutBack) return 0;",
+        "[TOWNLINK] gz-power own key=%.63s stood in",
+        "gzOwn[moved,noAreaTown,refused]=%lld,%lld,%lld",
+    };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (src.find(need[i]) == std::string::npos) Fail(std::string("gz-power own wiring: missing in build.cpp: ") + need[i]);
+    /* inside TlOwnOutOfOther, and its caller marks the record's write right after it (TlOwnMark -> TlFactMark) */
+    const size_t f0 = src.find("int TlOwnOutOfOther("), g0 = src.find("gzpower::OwnNowhereAreaDue("), f1 = src.find("\nint ", f0 == std::string::npos ? 0 : f0 + 4);
+    if (f0 == std::string::npos || g0 == std::string::npos || !(f0 < g0 && (f1 == std::string::npos || g0 < f1))) Fail("gz-power own wiring: the area pick is not in TlOwnOutOfOther");
+    const size_t c0 = src.find("if (TlOwnOutOfOther(k.h.key, b, k, towns) != 0) ++writes;"), m0 = src.find("TlOwnMark(it->first, k.h.key, b, k);", c0 == std::string::npos ? 0 : c0);
+    if (c0 == std::string::npos || m0 == std::string::npos || m0 - c0 > 120) Fail("gz-power own wiring: the own mark does not follow the move");
+}
+}   /* namespace suite */
+
+/* ---- gz-theft (2026-12-07, src/common/gztheft.h): a take from a shop counter (any NPC box) another game writes is a theft ---------- */
+/* The report: "stealing items from the shop counters does not trigger criminal activity". The friend's take from a Hub counter the host
+   writes reached the host as an ITEM_REQUEST TAKE served by takeItemOut (no theft check), and the friend's own roll found no watcher
+   (the box's resident squad is not a squad his game runs). Now the thief's game does not roll against a box it does not write, and the
+   box's writer rolls the engine's own caught roll on its copy of the thief: caught = refused, the crime goes to the thief's owner by
+   the kind-1 copy write; not caught = taken and marked stolen from the box's resident squad. */
+#include "../common/gztheft.h"
+namespace suite {
+namespace {
+gztheft::TakeFacts GzTheftPlainTheft()
+{
+    gztheft::TakeFacts f;
+    f.dir = 0; f.ownerIsBox = 1; f.takerUid = 1; f.takerOwnedByAsker = 1; f.takerHere = 1; f.boxFactionKnown = 1;
+    return f;
+}
+}
+void t_gz_theft_judge()
+{
+    namespace gt = gztheft;
+    if (gt::Judge(GzTheftPlainTheft()) != gt::kRoll) Fail("gz-theft: an unpaid take from an NPC box into the asker's character is not rolled");
+    gt::TakeFacts f;
+    f = GzTheftPlainTheft(); f.trade = 1; if (gt::Judge(f) != gt::kNotTrade) Fail("gz-theft: a purchase (trade window) is judged a theft");
+    f = GzTheftPlainTheft(); f.trade = 2; if (gt::Judge(f) != gt::kNotTrade) Fail("gz-theft: a sale is judged a theft");
+    f = GzTheftPlainTheft(); f.shopWindow = 1; if (gt::Judge(f) != gt::kNotTrade) Fail("gz-theft: a shop-window trade is judged a theft");
+    f = GzTheftPlainTheft(); f.playerBox = 1; if (gt::Judge(f) != gt::kNotPlayerBox) Fail("gz-theft: a teammate's (player's) box is judged a theft");
+    f = GzTheftPlainTheft(); f.boxFactionPlayers = 1; if (gt::Judge(f) != gt::kNotPlayersFaction) Fail("gz-theft: a box of a player faction / stand-in is judged a theft");
+    f = GzTheftPlainTheft(); f.sameFaction = 1; if (gt::Judge(f) != gt::kNotOwnFaction) Fail("gz-theft: a box of the thief's own faction is judged a theft");
+    f = GzTheftPlainTheft(); f.boxFactionNotReal = 1; if (gt::Judge(f) != gt::kNotNotReal) Fail("gz-theft: a box whose faction is 'not real' (isStealing's false) is judged a theft");
+    f = GzTheftPlainTheft(); f.boxFactionKnown = 0; if (gt::Judge(f) != gt::kNotNoFaction) Fail("gz-theft: a box with no faction is judged a theft");
+    f = GzTheftPlainTheft(); f.dir = 1; if (gt::Judge(f) != gt::kNotTake) Fail("gz-theft: a give (put into the box) is judged a theft");
+    f = GzTheftPlainTheft(); f.dir = 2; if (gt::Judge(f) != gt::kNotTake) Fail("gz-theft: a HOLD is judged (only the TAKE that follows its drop is)");
+    f = GzTheftPlainTheft(); f.ownerIsBox = 0; if (gt::Judge(f) != gt::kNotBox) Fail("gz-theft: a take from a character is judged here (T-1131's road)");
+    f = GzTheftPlainTheft(); f.groundKey = 1; if (gt::Judge(f) != gt::kNotGround) Fail("gz-theft: a ground take is judged a theft");
+    f = GzTheftPlainTheft(); f.journalAsk = 1; if (gt::Judge(f) != gt::kNotJournal) Fail("gz-theft: a journalled box ask is judged a theft");
+    f = GzTheftPlainTheft(); f.takerUid = 0; if (gt::Judge(f) != gt::kNotIntoChar) Fail("gz-theft: a box-to-box move is judged a theft");
+    f = GzTheftPlainTheft(); f.takerOwnedByAsker = 0; if (gt::Judge(f) != gt::kNotAskersChar) Fail("gz-theft: a taker the asker does not own is rolled");
+    f = GzTheftPlainTheft(); f.takerHere = 0; if (gt::Judge(f) != gt::kNotCopyHere) Fail("gz-theft: a taker with no copy here is rolled");
+    /* a trade is never a theft, whatever else holds */
+    f = GzTheftPlainTheft(); f.trade = 1; f.playerBox = 1; f.boxFactionPlayers = 1;
+    if (gt::Judge(f) == gt::kRoll) Fail("gz-theft: a trade was rolled");
+    /* the names: one each, distinct */
+    for (int a = 0; a < gt::kJudgeCount; ++a)
+    {
+        if (std::string(gt::JudgeName(a)) == "?") Fail("gz-theft: judge answer " + I(a) + " has no name");
+        for (int b = a + 1; b < gt::kJudgeCount; ++b) if (std::string(gt::JudgeName(a)) == gt::JudgeName(b)) Fail("gz-theft: two judge answers share a name");
+    }
+    if (std::string(gt::JudgeName(gt::kJudgeCount)) != "?" || std::string(gt::JudgeName(-1)) != "?") Fail("gz-theft: an out-of-range answer has a name");
+}
+void t_gz_theft_outcome()
+{
+    namespace gt = gztheft;
+    for (int j = 0; j < gt::kJudgeCount; ++j)
+        for (int called = 0; called < 2; ++called)
+            for (int caught = 0; caught < 2; ++caught)
+            {
+                const int o = gt::Outcome(j, called, caught);
+                const int want = (j != gt::kRoll) ? gt::kOutTake : (called == 0 ? gt::kOutTakeNoRoll : (caught != 0 ? gt::kOutRefuseCaught : gt::kOutTakeStolen));
+                if (o != want) Fail("gz-theft outcome: judge " + I(j) + " called " + I(called) + " caught " + I(caught) + " gives " + I(o));
+            }
+    /* only a noticed roll refuses; nothing else ever refuses a take */
+    int refusals = 0;
+    for (int j = 0; j < gt::kJudgeCount; ++j) for (int c = 0; c < 2; ++c) for (int k = 0; k < 2; ++k) refusals += (gt::Outcome(j, c, k) == gt::kOutRefuseCaught) ? 1 : 0;
+    if (refusals != 1) Fail("gz-theft outcome: a take is refused in " + I(refusals) + " cases, not exactly the noticed roll");
+    /* the mark: a won roll, an unmarked item, an owner to name */
+    if (gt::MarkAfterTake(gt::kOutTakeStolen, 0, 1) != 1) Fail("gz-theft mark: a won roll's item is not marked with the box's owner");
+    if (gt::MarkAfterTake(gt::kOutTakeStolen, 1, 1) != 0) Fail("gz-theft mark: an item already marked is marked again");
+    if (gt::MarkAfterTake(gt::kOutTakeStolen, 0, 0) != 0) Fail("gz-theft mark: an item is marked with no owner to name");
+    if (gt::MarkAfterTake(gt::kOutTake, 0, 1) != 0 || gt::MarkAfterTake(gt::kOutTakeNoRoll, 0, 1) != 0 || gt::MarkAfterTake(gt::kOutRefuseCaught, 0, 1) != 0)
+        Fail("gz-theft mark: an item not taken by a won roll is marked");
+}
+void t_gz_theft_thief_side()
+{
+    namespace gt = gztheft;
+    if (gt::ThiefDecide(1, 1, 1, 1, 1, 0) != gt::kThiefWriterRolls) Fail("gz-theft thief: this player's roll against a box another game writes is rolled here");
+    if (gt::ThiefDecide(1, 1, 1, 1, 1, 1) != gt::kThiefRoll) Fail("gz-theft thief: a box this game writes is not rolled here (vanilla)");
+    int skipped = 0;
+    for (int m = 0; m < 64; ++m)
+        skipped += (gt::ThiefDecide(m & 1, (m >> 1) & 1, (m >> 2) & 1, (m >> 3) & 1, (m >> 4) & 1, (m >> 5) & 1) == gt::kThiefWriterRolls) ? 1 : 0;
+    if (skipped != 1) Fail("gz-theft thief: the roll is skipped in " + I(skipped) + " cases, not exactly one (main thread, own player, a building, its key, not ours)");
+    /* the victim's handle: type BUILDING with a real ticket; a zeroed handle also reads type 0 and is not one */
+    const unsigned int bld[5] = { 0u, 7u, 1u, 42u, 9u }, zero[5] = { 0u, 0u, 0u, 0u, 0u }, chr[5] = { 1u, 7u, 1u, 42u, 9u };
+    if (gt::HandIsBuilding(bld) != 1) Fail("gz-theft thief: a building's handle is not a building");
+    if (gt::HandIsBuilding(zero) != 0) Fail("gz-theft thief: a zeroed handle is taken for a building");
+    if (gt::HandIsBuilding(chr) != 0) Fail("gz-theft thief: a character's handle is taken for a building");
+    if (gt::HandIsBuilding(0) != 0) Fail("gz-theft thief: no handle is taken for a building");
+}
+void t_gz_theft_roll_entry()
+{
+    namespace gt = gztheft;
+    /* the roll's entry from the row TheftCaughtEv2FRet, in both Steam builds */
+    if (gt::RollRva(0x793D00ull) != 0x793C70ull) Fail("gz-theft roll: 1.0.65's entry is not 0x793C70");
+    if (gt::RollRva(0x7948A0ull) != 0x794810ull) Fail("gz-theft roll: 1.0.68's entry is not 0x794810");
+    if (gt::RollRva(0ull) != 0ull || gt::RollRva(0x90ull) != 0ull) Fail("gz-theft roll: an unbound row gives an entry");
+    const std::string t65 = T313ReadFile("../coop-plugin/addresses/65D604D7-0232C000-B914BEE3-02303600.txt");
+    const std::string t68 = T313ReadFile("../coop-plugin/addresses/6602D59D-0232D000-BBA641C8-02304800.txt");
+    if (t65.find("TheftCaughtEv2FRet                              ret  00793D00 ") == std::string::npos) Fail("gz-theft roll: the 1.0.65 row is not at 0x793D00");
+    if (t68.find("TheftCaughtEv2FRet                             ret  007948A0 ") == std::string::npos) Fail("gz-theft roll: the 1.0.68 row is not at 0x7948A0");
+    /* the prologue (the same 16 bytes at 0x793C70 / 0x794810) */
+    const unsigned char good[16] = { 0x40, 0x56, 0x41, 0x54, 0x48, 0x83, 0xEC, 0x58, 0x4C, 0x8B, 0xE2, 0x48, 0x8B, 0xF1, 0x48, 0x85 };
+    unsigned char hooked[16];
+    std::memcpy(hooked, good, sizeof hooked);
+    hooked[0] = 0xE9;   /* another mod's jump at the entry */
+    if (gt::RollBytesOk(good, 16) != 1) Fail("gz-theft roll: the roll's own prologue is refused");
+    if (gt::RollBytesOk(hooked, 16) != 0) Fail("gz-theft roll: an entry another mod hooked is taken");
+    if (gt::RollBytesOk(good, 15) != 0 || gt::RollBytesOk(0, 16) != 0) Fail("gz-theft roll: a short or missing read is taken");
+    /* the writer calls the copy's slot only when it is the verified entry */
+    if (gt::SlotIsRoll(0x140793C70ull, 0x140793C70ull) != 1) Fail("gz-theft roll: the verified slot is refused");
+    if (gt::SlotIsRoll(0x140793C80ull, 0x140793C70ull) != 0) Fail("gz-theft roll: another class's slot is called");
+    if (gt::SlotIsRoll(0ull, 0ull) != 0) Fail("gz-theft roll: an unverified entry is called");
+    if (gt::kVtImStealing != 0x298) Fail("gz-theft roll: the slot is not RClickAutoTrade's +0x298");
+}
+void t_gz_theft_wiring()
+{
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("gz-theft wiring: items.cpp not readable"); return; }
+    const char* const need[] = {
+        "#include \"../common/gztheft.h\"",
+        "static coop::AddrReg kGzEv2FRetRva_reg(\"TheftCaughtEv2FRet\", &kGzEv2FRetRva);",
+        "const int kRefTheftCaught = 11;",
+        "    if (ItOnMainThread() == 0) return orig_gzRoll(thief, victim, item);",
+        "if (GzThiefDecideHere(thief, victim, key) == gztheft::kThiefRoll) { ++g_gz[kGzThiefRolled]; return orig_gzRoll(thief, victim, item); }",
+        "f.trade = r.trade; f.shopWindow = r.shop.has; f.journalAsk = (r.askId != 0ULL) ? 1 : 0;",
+        "f.playerBox = (bld != 0 && BoxIsPlayerBoxAt(bld, r.ownerBoxKey) != 0) ? 1 : 0;",
+        "if (orig_gzRoll != 0 && GzSlotPod(thief, gztheft::kVtImStealing, &slot) != 0 && gztheft::SlotIsRoll(slot, g_gzRollAt) != 0)",
+        "    GzTheftInstall();   /* GZ-THEFT",
+        "+ GzTheftReport()   /* GZ-THEFT */",
+    };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (it.find(need[i]) == std::string::npos) Fail(std::string("gz-theft wiring: missing in items.cpp: ") + need[i]);
+    if (it.find("const int kRefShadowed = 10;") == std::string::npos) Fail("gz-theft wiring: the refusal codes moved (kRefTheftCaught must stay apart from them)");
+    /* the box TAKE: judged before its take, refused when caught, and the mark set before the answer's mark is translated */
+    const size_t a = it.find("const int gzOut = GzTheftJudgeTake(r, fromPeer, bld, sec);");
+    const size_t c = it.find("if (gzOut == gztheft::kOutRefuseCaught) { ok = 0; reason = kRefTheftCaught; }", a == std::string::npos ? 0 : a);
+    const size_t t = it.find("else ok = ItOwnerTakeReq(r, inv, sec, &fe, &kept, &reason);", a == std::string::npos ? 0 : a);
+    const size_t m = it.find("if (ok != 0 && gzOut == gztheft::kOutTakeStolen) GzTheftMark(bld, &fe);", a == std::string::npos ? 0 : a);
+    const size_t x = it.find("ItOwnerTranslate(fe.ownerRaw, fe.ownerHave, &cf.owner);", a == std::string::npos ? 0 : a);
+    if (a == std::string::npos || c == std::string::npos || t == std::string::npos || m == std::string::npos || x == std::string::npos
+        || !(a < c && c < t && t < m && m < x) || x - a > 2500)
+        Fail("gz-theft wiring: the box TAKE does not judge, refuse, take, mark and translate in that order");
+    /* it is the box branch's TAKE (after the access policy and the trade gates), not the character branch */
+    const size_t pol = it.find("if (!BoxAccessAllowed(bld, fromPeer, false))"), chr = it.find("else if (!ItObj(FindSpawned(r.ownerUid))) { ++g_reqRefNotLoaded; }");
+    if (pol == std::string::npos || chr == std::string::npos || !(pol < a && a < chr)) Fail("gz-theft wiring: the judgement is not in the box branch after the access policy");
+}
+}   /* namespace suite */

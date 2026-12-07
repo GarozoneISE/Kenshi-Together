@@ -2143,6 +2143,16 @@ void t_ap_stance_name();       /* animparity 3: the stance names let through, an
 void t_ap_stance_let_through();   /* animparity 3: only a stance chooser's state, out of combat; tasks, other controllers, no note unchanged */
 void t_ap_hands_probe();       /* animparity 4 (probe): nothing / fists / item, and the one probe case */
 void t_ap_wiring();            /* animparity 1-4: spawn.cpp / medical.cpp / combat.cpp source text */
+void t_gz_power_copy_area();       /* gz-power: a teammate's outdoor copy the owner's towns gave none - the town whose area holds its spot (gzpower.h) */
+void t_gz_power_nowhere_repair();   /* gz-power: an existing copy in 'Nowhere' whose record names no town - moved, once per generation and load */
+void t_gz_power_frozen_diag();      /* gz-power: the frozen diagnostic is not said for a piece off the power network with no stocks */
+void t_gz_power_wiring();           /* gz-power: build.cpp source text - the creation pick, the record look's repair, the frozen gate */
+void t_gz_power_own_nowhere();      /* gz-power (3): the owner's own piece in the wilderness town with no outpost record - its area town (and wiring) */
+void t_gz_theft_judge();            /* gz-theft: which box TAKE the writer rolls - never a trade, a player's box, a player / own / 'not real' faction (gztheft.h) */
+void t_gz_theft_outcome();          /* gz-theft: caught = refused, not caught = taken and marked, no roll = taken unjudged */
+void t_gz_theft_thief_side();       /* gz-theft: the thief's game skips its roll only against a box another game writes */
+void t_gz_theft_roll_entry();       /* gz-theft: the roll's entry from TheftCaughtEv2FRet in both builds, its prologue and the slot check */
+void t_gz_theft_wiring();           /* gz-theft: items.cpp source text - the judge in the box TAKE, the thief-side detour, the report */
 
 }   /* namespace suite */
 

@@ -78,6 +78,7 @@
 #include "../common/tradewinguard.h"   /* T-1230: the trade window never calls through a freed trader */
 #include "../common/humantest.h"   /* T-1120: coophuman::ThunkTarget - a vtable slot's E9 jump stub followed to the function */
 #include "../common/itemlook.h"   /* T-1449: the [ITEMLOOK] line - its verdicts, caps and text */
+#include "../common/gztheft.h"   /* GZ-THEFT: a take from an NPC box another game writes is a theft, judged once by its writer */
 #include "../common/camplaid.h"   /* T-1429 design b: a camplaid record's refusal goes to camp.cpp */
 #include "camp.h"
 
@@ -27921,6 +27922,8 @@ std::string ItWanderReport()
 }
 
 namespace { void PtInstallHooks(); }   /* T-619: defined below, in the same unnamed namespace (C2668) */
+void GzTheftInstall();   /* GZ-THEFT: defined beside ApplyItemRequest */
+std::string GzTheftReport();   /* GZ-THEFT: the report's gzTheft tokens (defined beside ApplyItemRequest) */
 void InstallItems()
 {
     g_base = (uintptr_t)::GetModuleHandleA(0);
@@ -27960,6 +27963,7 @@ void InstallItems()
     }
     else ErrorLog("[ITEMS] inv2c: the address table has no BuyItem row - a unit an NPC buys off a counter stack is NOT carried");
     PtInstallHooks();   /* T-619: one price for one trade on every game */
+    GzTheftInstall();   /* GZ-THEFT: the caught roll - a take from an NPC box another game writes is rolled once, by its writer */
     // E22b-2 (P6b). Without these two a mouse drag is invisible to the pairing (review-p5y HIGH-1) and drag
     // looting duplicates exactly as it did before E22b, so a failure here is said in those terms.
     std::memset(&g_ownerPend, 0, sizeof(g_ownerPend));
@@ -34298,6 +34302,183 @@ void ItLogCapsFlush(bool all)
     swkeycap::Flush(&g_boxTraceCap, now, all, &v);
     for (size_t i = 0; i < v.size(); ++i) ItBoxTraceSummary(v[i]);
 }
+/* ======================= GZ-THEFT: A TAKE FROM A SHOP COUNTER (ANY NPC BOX) ANOTHER GAME WRITES IS A THEFT (src/common/gztheft.h) =======================
+   The thief's game does not roll its own player's caught roll against a box it does not write (detour_gzRoll answers "not noticed",
+   so the engine's move and the request road go on); the box's writer rolls it, once, with the engine's own roll on its copy of the
+   thief (GzTheftJudgeTake, from ApplyItemRequest's box TAKE): caught = refused (kRefTheftCaught; the engine raised the watcher's
+   event 8 here and recorded STEALING on the copy - pvp1's capture sends it to the thief's owner, crime.cpp kind 1); not caught = the
+   take goes on and the answer's OWN1 mark names the box's resident squad (GzTheftMark). [THEFT] lines. */
+int ItBoxOwnerSquadPod(void* b, unsigned int* w5);   /* defined below (the box's resident squad hand, the furniture parent's first) */
+static unsigned long long kGzEv2FRetRva = 0; static coop::AddrReg kGzEv2FRetRva_reg("TheftCaughtEv2FRet", &kGzEv2FRetRva);   /* the roll's entry is gztheft::kRollFromEv2FRet before it (Steam_1.0.65 0x793D00 -> 0x793C70) */
+typedef bool (*GzRollFn)(void* thief, void* victim, void* item);   /* Character::ImStealingDoYouNotice(RootObject*, Item*) - vtable +0x298 */
+GzRollFn orig_gzRoll = 0;
+uintptr_t g_gzRollAt = 0;          /* the verified roll entry (absolute; 0 = not verified - nothing here rolls or is hooked) */
+const char* g_gzWhy = "not installed";
+int g_gzHooked = 0;                /* 1 the thief-side detour is in */
+enum { kGzThiefSkipped = 0, kGzThiefRolled, kGzRolled, kGzCaught, kGzNotCaught, kGzNoRoll, kGzMarked, kGzMarkKept, kGzMarkNone,
+       kGzCellNotReady, kGzRollFault, kGzCount };
+long long g_gz[kGzCount] = { 0 };
+long long g_gzJudge[gztheft::kJudgeCount] = { 0 };   /* every box TAKE judged, by Judge's answer */
+const int kRefTheftCaught = 11;    /* GZ-THEFT: the writer's caught roll noticed the thief - nothing taken (the ref codes are above) */
+const size_t kGzFactionNotReal = 0x1D0;   /* Faction: the record's "not real" bool (playerstab.cpp kFacNotRealOff; isStealing 0x710C40 reads it) */
+/* 1 read: the n bytes at `at` */
+int GzReadBytesPod(const void* at, unsigned char* out, size_t n)
+{
+    __try { std::memcpy(out, at, n); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* 1 read: the target of vtable slot `slot` (a byte offset) of `obj` */
+int GzSlotPod(const void* obj, int slot, uintptr_t* out)
+{
+    *out = 0;
+    __try { const char* vt = *(const char* const*)obj; *out = *(const uintptr_t*)(vt + slot); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* 1 called (*caught its answer), 0 faulted */
+int GzCallRollPod(GzRollFn fn, void* thief, void* victim, void* item, int* caught)
+{
+    *caught = 0;
+    __try { *caught = fn(thief, victim, item) ? 1 : 0; return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* MAIN THREAD. The thief-side decision for the engine's roll of `thief` against `victim` (gztheft::ThiefDecide); keyOut (kBoxKeyCap)
+   gets the box key when one was built. */
+int GzThiefDecideHere(void* thief, void* victim, char* keyOut)
+{
+    keyOut[0] = 0;
+    const unsigned int tu = (thief != 0) ? FindSpawnedUid(thief) : 0u;
+    const int thiefMine = (tu != 0u && net::IsUidMine(tu)) ? 1 : 0;
+    void* tf = 0;
+    const int thiefPlayer = (thiefMine != 0 && ItFactionOfObjPod(thief, &tf) != 0 && tf != 0 && IsPlayerFaction((::Faction*)tf)) ? 1 : 0;
+    unsigned int w5[5] = { 0u, 0u, 0u, 0u, 0u };
+    const int building = (thiefPlayer != 0 && ItPlaus(victim) && ItRawHandAtPod(victim, kRootHandFields, w5) != 0 && gztheft::HandIsBuilding(w5) != 0) ? 1 : 0;
+    const int haveKey = (building != 0 && ItBoxKeyBuild(victim, keyOut, kBoxKeyCap, 0, 0) == 1 && keyOut[0] != 0) ? 1 : 0;
+    const int mine = (haveKey != 0) ? ItLocalBoxMineAt(victim, keyOut) : 0;
+    return gztheft::ThiefDecide(1, thiefMine, thiefPlayer, building, haveKey, mine);
+}
+/* ANY THREAD (the engine's roll: the screen roads call it on the main thread; any other caller passes straight through) */
+bool detour_gzRoll(void* thief, void* victim, void* item)
+{
+    if (ItOnMainThread() == 0) return orig_gzRoll(thief, victim, item);
+    char key[kBoxKeyCap];
+    if (GzThiefDecideHere(thief, victim, key) == gztheft::kThiefRoll) { ++g_gz[kGzThiefRolled]; return orig_gzRoll(thief, victim, item); }
+    ++g_gz[kGzThiefSkipped];
+    if (g_gz[kGzThiefSkipped] <= 20 || g_gz[kGzThiefSkipped] % 50 == 0)
+        DebugLog("[THEFT] this player's take from box key=" + std::string(key) + " is a theft by the engine's own test, and another game writes"
+                 " that box - the caught roll is NOT rolled here ('not noticed'): the box's writer rolls it when the take reaches it (#"
+                 + N(g_gz[kGzThiefSkipped]) + ")");
+    return false;
+}
+/* InstallItems: the roll's entry from its verified row, its bytes checked, then the thief-side detour */
+void GzTheftInstall()
+{
+    g_gzRollAt = 0; g_gzHooked = 0;
+    const unsigned long long rva = gztheft::RollRva(kGzEv2FRetRva);
+    unsigned char b[gztheft::kRollProbeLen];
+    if (rva == 0 || g_base == 0) g_gzWhy = "no TheftCaughtEv2FRet row";
+    else if (GzReadBytesPod((const void*)(g_base + (uintptr_t)rva), b, sizeof b) == 0 || gztheft::RollBytesOk(b, sizeof b) == 0)
+        g_gzWhy = "the bytes before the TheftCaughtEv2FRet row are not the caught roll's own (another build, or another mod hooked it)";
+    else
+    {
+        g_gzRollAt = g_base + (uintptr_t)rva;
+        if (coop::AddHook((void*)g_gzRollAt, (void*)&detour_gzRoll, (void**)&orig_gzRoll) != coop::SUCCESS) { orig_gzRoll = 0; g_gzRollAt = 0; g_gzWhy = "AddHook FAILED"; }
+        else { g_gzHooked = 1; g_gzWhy = "hooked"; }
+    }
+    if (g_gzHooked != 0)
+        DebugLog("[THEFT] caught roll Character::ImStealingDoYouNotice (vtable +0x298) at rva 0x" + ItBagHex((unsigned int)(g_gzRollAt - g_base))
+                 + ": hooked - a player's take from an NPC box another game writes is rolled once, by that box's writer, on its copy of the thief");
+    else
+        ErrorLog(std::string("[THEFT] caught roll NOT hooked: ") + g_gzWhy
+                 + " - a take from a shop counter or NPC box another game writes is NOT judged as a theft (as before this build)");
+}
+/* MAIN THREAD. 1 = the cell holds the asked record with at least the asked count (the take below would find it); *item it */
+int GzCellReady(::InventorySection* sec, int x, int y, const std::string& want, int qty, void** item)
+{
+    *item = 0;
+    if (sec == 0 || ItSlotInSectionWhy(sec, x, y) != 1) return 0;
+    void* it = 0;
+    if (ItGetAtPod(sec, x, y, &it) == 0 || !ItObj(it)) return 0;
+    char sid[kSidCap]; sid[0] = 0;
+    if (!want.empty() && (ItBaseSidPod(it, sid, kSidCap) == 0 || want != sid)) return 0;
+    int q = 0;
+    if (ItIntPod(it, kItemQuantity, &q) == 0 || qty <= 0 || q < qty) return 0;
+    *item = it;
+    return 1;
+}
+/* MAIN THREAD, the writer: ApplyItemRequest's box TAKE, before its take (every refusal above it already made). The answer is
+   gztheft::Outcome's. */
+int GzTheftJudgeTake(const ItemRequestMsg& r, unsigned int fromPeer, void* bld, ::InventorySection* sec)
+{
+    gztheft::TakeFacts f;
+    f.dir = r.dir; f.ownerIsBox = (r.ownerUid == 0) ? 1 : 0; f.groundKey = GrIsGroundKey(r.ownerBoxKey.c_str());
+    f.trade = r.trade; f.shopWindow = r.shop.has; f.journalAsk = (r.askId != 0ULL) ? 1 : 0;
+    f.takerUid = (r.takerUid != 0u) ? 1 : 0;
+    f.takerOwnedByAsker = (r.takerUid != 0u && net::UidOwnedByPeer(r.takerUid, fromPeer)) ? 1 : 0;
+    void* thief = (r.takerUid != 0u) ? (void*)FindSpawned(r.takerUid) : 0;
+    f.takerHere = ItObj(thief) ? 1 : 0;
+    f.playerBox = (bld != 0 && BoxIsPlayerBoxAt(bld, r.ownerBoxKey) != 0) ? 1 : 0;
+    void* bf = 0;
+    f.boxFactionKnown = (bld != 0 && ItFactionOfObjPod(bld, &bf) != 0 && ItPlaus(bf)) ? 1 : 0;
+    if (f.boxFactionKnown != 0)
+    {
+        f.boxFactionPlayers = AnyPlayersFaction((::Faction*)bf) ? 1 : 0;
+        int nr = 0;
+        f.boxFactionNotReal = (ItBytePod(bf, kGzFactionNotReal, &nr) == 0 || nr != 0) ? 1 : 0;   /* unreadable: not judged a theft */
+        void* tf = 0;
+        f.sameFaction = (f.takerHere != 0 && ItFactionOfObjPod(thief, &tf) != 0 && tf == bf) ? 1 : 0;
+    }
+    const int j = gztheft::Judge(f);
+    if (j >= 0 && j < gztheft::kJudgeCount) ++g_gzJudge[j];
+    if (j != gztheft::kRoll) return gztheft::Outcome(j, 0, 0);
+    void* item = 0;
+    const std::string& want = (r.ownerBag.has != 0) ? r.ownerBag.sid : r.baseSid;
+    if (r.ownerBagShadowed != 0 || GzCellReady(sec, r.ownerX, r.ownerY, want, r.quantity, &item) == 0)
+    {   /* the take below refuses on its own (gone, short, another record): nothing is rolled for a take that will not happen */
+        ++g_gz[kGzCellNotReady];
+        return gztheft::kOutTake;
+    }
+    uintptr_t slot = 0;
+    int caught = 0, called = 0;
+    if (orig_gzRoll != 0 && GzSlotPod(thief, gztheft::kVtImStealing, &slot) != 0 && gztheft::SlotIsRoll(slot, g_gzRollAt) != 0)
+    {
+        called = GzCallRollPod((GzRollFn)slot, thief, bld, item, &caught);   /* the hooked entry: not this game's thief, so the original rolls */
+        if (called == 0) ++g_gz[kGzRollFault];
+    }
+    const int out = gztheft::Outcome(j, called, caught);
+    if (out == gztheft::kOutTakeNoRoll) ++g_gz[kGzNoRoll];
+    else { ++g_gz[kGzRolled]; ++g_gz[out == gztheft::kOutRefuseCaught ? kGzCaught : kGzNotCaught]; }
+    DebugLog("[THEFT] request " + N((long long)r.id) + " from peer " + N((long long)fromPeer) + ": uid " + N((long long)r.takerUid) + " takes '" + want + "' x"
+             + N((long long)r.quantity) + " from box key=" + r.ownerBoxKey + " - a theft by the engine's own test; "
+             + (out == gztheft::kOutRefuseCaught ? "the caught roll NOTICED it here: the take is REFUSED (nothing moves) and the engine raised the"
+                                                   " watcher and recorded STEALING on the copy (it goes to the thief's owner as a kind-1 copy write)"
+                : out == gztheft::kOutTakeStolen ? "the caught roll did not notice it: the take is made and the item is marked stolen from the box's owner"
+                : "the caught roll could NOT be called here (no verified roll, another class's slot, or a fault): the take is made unjudged")
+             + " (gzTheft rolled=" + N(g_gz[kGzRolled]) + " caught=" + N(g_gz[kGzCaught]) + ")");
+    return out;
+}
+/* MAIN THREAD, the writer: a won roll's take - the answer's mark names the box's resident squad (findProperOwner's answer for a box),
+   unless the item already carried one (fe: the taken item's fields; cf.owner is translated from them after this) */
+void GzTheftMark(void* bld, ItEntry* fe)
+{
+    unsigned int w5[5] = { 0u, 0u, 0u, 0u, 0u };
+    const int real = (bld != 0 && ItBoxOwnerSquadPod(bld, w5) != 0) ? 1 : 0;
+    const int already = (fe->ownerHave != 0 && coopmark::RawHandIsOwner(fe->ownerRaw)) ? 1 : 0;
+    if (gztheft::MarkAfterTake(gztheft::kOutTakeStolen, already, real) == 0) { ++g_gz[already != 0 ? kGzMarkKept : kGzMarkNone]; return; }
+    std::memcpy(fe->ownerRaw, w5, sizeof(fe->ownerRaw));
+    fe->ownerHave = 1;
+    ++g_gz[kGzMarked];
+}
+std::string GzTheftReport()
+{
+    std::string s = " gzTheft[hooked,thiefSkipped,thiefRolled,rolled,caught,notCaught,noRoll,marked,markKept,markNone,cellNotReady,rollFault]="
+        + N((long long)g_gzHooked);
+    for (int i = 0; i < kGzCount; ++i) s += "," + N(g_gz[i]);
+    s += " gzTheftJudge[";
+    for (int i = 0; i < gztheft::kJudgeCount; ++i) s += std::string(i == 0 ? "" : ",") + gztheft::JudgeName(i);
+    s += "]=";
+    for (int i = 0; i < gztheft::kJudgeCount; ++i) s += std::string(i == 0 ? "" : ",") + N(g_gzJudge[i]);
+    return s;
+}
 void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
 {
     /* T-823: a request served here changes this game's box - the writer writes what it carried out (a key that names no box, or a
@@ -34546,7 +34727,13 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
             ItEntry fe; ItClear(&fe);
             const int forcedWhy = ItemRefuseTakeFires(r, fromPeer);   /* TEST-ONLY itemrefuse take lever: the take decision's own refusal, nothing taken */
             if (forcedWhy != 0) { ok = 0; reason = forcedWhy; }
-            else ok = ItOwnerTakeReq(r, inv, sec, &fe, &kept, &reason);   /* cell1 */
+            else
+            {   /* GZ-THEFT: an unpaid take from an NPC box into another game's character is judged here, once, by the engine's own roll */
+                const int gzOut = GzTheftJudgeTake(r, fromPeer, bld, sec);
+                if (gzOut == gztheft::kOutRefuseCaught) { ok = 0; reason = kRefTheftCaught; }
+                else ok = ItOwnerTakeReq(r, inv, sec, &fe, &kept, &reason);   /* cell1 */
+                if (ok != 0 && gzOut == gztheft::kOutTakeStolen) GzTheftMark(bld, &fe);   /* before the answer's mark is translated below */
+            }
             if (ok != 0 && ItOwnerTakeBag(sec, r.ownerX, r.ownerY, &kept, &cf.bag, r.id) == 0) { ok = 0; reason = kRefBag; }   /* inv3a */
             if (ok != 0)   /* P110 (log only): another game's take, past the access check, from a box this game writes */
                 ItBoxOwnAwayNote(r.ownerBoxKey.c_str(), r.takerUid, fe.baseSid, r.quantity, 0, 0, net::PlayerSlotOfKey(fromPeer));
@@ -34684,6 +34871,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
                      + (r.ownerBag.has != 0 ? r.ownerBag.sid : r.baseSid) + "') - nothing was taken (cell1)");
         }
         else if (reason == kRefShadowed) ++g_bagReqShadowed;   /* cell1: logged where it was found (ItBagReqRelocate) */
+        /* kRefTheftCaught (GZ-THEFT): counted and logged in GzTheftJudgeTake */
         ++g_reqRefused;
     }
     cf.ok = ok;
@@ -42218,6 +42406,7 @@ std::string ItemsReport()
          + " screenTake[hooked,noted,reqFlagged,holdFlagged,ownerAsked,ownerKilled,ownerNoCall,ownerFault]="   /* T-1260 */
          + N((long long)g_stHooked) + "," + N(g_st[kStNoted]) + "," + N(g_st[kStReqFlagged]) + "," + N(g_st[kStHoldFlagged]) + ","
          + N(g_st[kStOwnerAsked]) + "," + N(g_st[kStOwnerKilled]) + "," + N(g_st[kStOwnerNoCall]) + "," + N(g_st[kStOwnerFault])
+         + GzTheftReport()   /* GZ-THEFT */
          + " itemReq2[held,heldPaired,heldLost,placedOk,placedFail,rollbackTake,rollbackTakeFailed,rollbackGive,revokeUnsent,requesterNotOwner]="
          + N(g_held) + "," + N(g_heldPaired) + "," + N(g_heldLost) + "," + N(g_placedOk) + "," + N(g_placedFail) + ","
          + N(g_rollbackTake) + "," + N(g_rollbackTakeFailed) + "," + N(g_rollbackGive) + ","
