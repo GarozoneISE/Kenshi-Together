@@ -78,6 +78,8 @@
 #include "joinstage.h"        /* M11a S1 (T-197 piece #10): the join stage, the join gate, PLAYERS and JOIN_STAGE */
 #include "presence.h"         /* M11 C1 (T-197, to-do M11): is another player in this world; the area tie-break with no host */
 #include "../common/poselayer.h"   /* T-307: the layer table's held state as a pose - the pick and the settle rule */
+#include "../common/animparity.h"  /* a standing copy knocked before its owner's play-dead pose; get up while the owner is up; stance poses; the bare-hands probe */
+#include "../common/kohold.h"      /* T-540 D1: the copy's 'safe to get up' answer (animparity 2 is its second step) */
 #include "../common/aimstamp.h"   /* T-330: the owner's aim stamp, its word and the copy's raise / lower step */
 #include "arrivals.h"         /* M11 C2 (T-197, row M11): which other player has just entered the world */
 #include <ctime>
@@ -1156,6 +1158,15 @@ void t_gz_aggro_warn();
 void t_gz_onebody_person();
 void t_gz_onebody_verdict();
 void t_gz_onebody_cage_reload();
+void t_gz_cage_select();
+void t_gz_cage_state();
+void t_gz_cage_press();
+void t_gz_cage_road();
+void t_gz_cage_wiring();
+void t_gz_shop_dup_verdict();        /* gz-shop: a second keeper squad of one template - its restock verdict and deadline (shopdup.h) */
+void t_gz_shop_dup_rhythm();         /* gz-shop: on a steady holder the second squad restocks at the lone game's times; elsewhere never */
+void t_gz_shop_silence_no_trader();  /* gz-shop: a record no trader keeps is not a silent shop */
+void t_gz_shop_wiring();             /* gz-shop: items.cpp wiring (ShopCtxRead order, the gate's road, ShopDupRestock, the watch, REPORT) */
 void t_t1079_give_whole_stack();
 void t_t1079_give_part_stack();
 void t_t1079_give_onto_stack();
@@ -2126,6 +2137,12 @@ void t_t1462_editor_tool();   /* T-1462: the Level Editor window and the rebuild
 void t_t1505_rename_world();   /* T-1505: RENAME WORLD - its name check, world.txt line 1, the joined folder by id, its dialog and words */
 void t_t1547_loading_holder_kept();   /* T-1547: a connected loading holder keeps its areas up to the limit; the waiting reports before the area check after a stall */
 void t_t1429_cursor_answer();  /* T-1429: the build cursor's whole town answer `buildtest place` / `townpick place|hold` refuse with */
+void t_ap_play_dead_road();    /* animparity 1: owner plays dead onto a standing copy - knock first; a 5 s STATE model holds instead of flipping */
+void t_ap_owner_up_answer();   /* animparity 2: a copy whose owner is up gets up; owner playing dead or knocked out keeps it down */
+void t_ap_stance_name();       /* animparity 3: the stance names let through, and every refuse-list name from the logs kept out */
+void t_ap_stance_let_through();   /* animparity 3: only a stance chooser's state, out of combat; tasks, other controllers, no note unchanged */
+void t_ap_hands_probe();       /* animparity 4 (probe): nothing / fists / item, and the one probe case */
+void t_ap_wiring();            /* animparity 1-4: spawn.cpp / medical.cpp / combat.cpp source text */
 
 }   /* namespace suite */
 

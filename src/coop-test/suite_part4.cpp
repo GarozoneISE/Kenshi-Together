@@ -9731,3 +9731,503 @@ void t_t1039_ground_exact_item()
 }
 
 }   /* namespace suite */
+
+/* gz-cage (2026-12-07): THE MOD'S LOCK BUTTON ON A TEAMMATE'S CAGE (src/common/cagebtn.h; the window cagebutton.cpp, the press
+   spawn.cpp CageBtnSafePointDrain). The press takes the cage record's road (cagerec.h): this game's lock set and the change routed at
+   once - written as the record when this game holds the area, asked of the holder otherwise; refused while nobody holds it. */
+#include "../common/cagebtn.h"
+#include "../common/cagerec.h"
+namespace suite {
+namespace {
+cagebtn::Facts GzCageFacts(int locked, int hold)
+{
+    cagebtn::Facts f;
+    f.mate = 1; f.read = cagebtn::kReadLock; f.locked = locked; f.broken = 0; f.level = 40; f.hold = hold; f.pend = 0; f.loading = 0; f.online = 1;
+    return f;
+}
+cagerec::CageRec GzCageRec(unsigned int gen, int locked, int writer)
+{
+    cagerec::CageRec r;
+    r.flags = 0; r.generation = gen; r.writerSlot = writer; r.key = "Prisoner Cage@12.5,-30.0"; r.lock = cagerec::CageLock(locked, 0, 40);
+    return r;
+}
+}   /* namespace */
+void t_gz_cage_select()
+{
+    using namespace cagebtn;
+    if (SelectOpens(2, 1, 1) != 1) Fail("gz-cage: a teammate's cage with its key - the window opens");
+    if (SelectOpens(-1, 1, 1) != 0) Fail("gz-cage: not a teammate's cage (own, a stranger's, a town's) - nothing opens");
+    if (SelectOpens(2, 0, 1) != 0 || SelectOpens(2, -1, 1) != 0) Fail("gz-cage: a teammate's building that is not (known to be) a cage - nothing opens");
+    if (SelectOpens(2, 1, 0) != 0) Fail("gz-cage: a cage whose key could not be made - nothing opens");
+    if (SelectOpens(0, 1, 1) != 1) Fail("gz-cage: slot 0 (the host) is a teammate like any other");
+}
+void t_gz_cage_state()
+{
+    using namespace cagebtn;
+    Facts f = GzCageFacts(1, 0);
+    if (StateOf(f) != kStLocked) Fail("gz-cage: a locked teammate's cage, another game holding the place - locked, pressable");
+    View v = ViewFor(f, "Hal");
+    if (v.show != 1 || v.enabled != 1 || v.wantLocked != 0 || v.button != kUnlock || v.status != "Hal's cage. Locked.") Fail("gz-cage: locked -> UNLOCK, lit, 'Hal's cage. Locked.' (got '" + v.status + "' / " + v.button + ")");
+    f = GzCageFacts(0, 1);
+    v = ViewFor(f, "");
+    if (StateOf(f) != kStOpen || v.enabled != 1 || v.wantLocked != 1 || v.button != kLock || v.status != "A teammate's cage. Unlocked.") Fail("gz-cage: unlocked, this game holding the place -> LOCK, lit (got '" + v.status + "')");
+    f = GzCageFacts(1, 0); f.mate = 0;
+    if (StateOf(f) != kStNotMate || ViewFor(f, "Hal").show != 0) Fail("gz-cage: no longer a teammate's - no window");
+    f.mate = -1;
+    if (StateOf(f) != kStNotMate) Fail("gz-cage: a teammate test not read - treated as not a teammate's");
+    f = GzCageFacts(1, 0); f.loading = 1;
+    if (StateOf(f) != kStLoading || ViewFor(f, "Hal").enabled != 0) Fail("gz-cage: a load - shown, greyed");
+    f = GzCageFacts(1, 0); f.read = kReadEmpty;
+    if (StateOf(f) != kStEmpty || ViewFor(f, "Hal").enabled != 0) Fail("gz-cage: nobody inside - greyed (an empty cage's lock has no road to the other games)");
+    f.read = kReadNoLock;
+    if (StateOf(f) != kStNoLock) Fail("gz-cage: no lock object - 'no lock'");
+    f = GzCageFacts(1, 0); f.level = 0;
+    if (StateOf(f) != kStNoLock || ViewFor(f, "Hal").enabled != 0) Fail("gz-cage: lock level 0 - 'no lock', greyed");
+    f.read = kReadFault;
+    if (StateOf(f) != kStUnread) Fail("gz-cage: an unread lock - 'can't be read'");
+    f = GzCageFacts(1, 0); f.broken = 1;
+    v = ViewFor(f, "Hal");
+    if (StateOf(f) != kStBroken || v.enabled != 0 || v.button != kLock) Fail("gz-cage: a broken lock - greyed, reads open (LOCK)");
+    f = GzCageFacts(0, 0); f.pend = 1;
+    v = ViewFor(f, "Hal");
+    if (StateOf(f) != kStWaiting || v.enabled != 0 || v.status.find("Waiting for the world") == std::string::npos || v.status.find("Unlocked.") == std::string::npos)
+        Fail("gz-cage: a change in flight - greyed, says the lock now and that it waits (got '" + v.status + "')");
+    f = GzCageFacts(1, -1);
+    v = ViewFor(f, "Hal");
+    if (StateOf(f) != kStNoHolder || v.enabled != 0 || v.status.find("Locked.") == std::string::npos) Fail("gz-cage: nobody holds the place - greyed: nothing could be sent");
+    f = GzCageFacts(0, 0); f.online = 0;
+    v = ViewFor(f, "Hal");
+    if (StateOf(f) != kStOffline || v.enabled != 0 || v.status.find("Unlocked.") == std::string::npos) Fail("gz-cage: no link to the world - greyed: nothing could be sent");
+    if (StateOf(Facts()) != kStNotMate) Fail("gz-cage: facts never read - no window");
+    for (int s = 0; s < kStates; ++s)
+        if (std::string(StateTag(s)) == "?" || PressableState(s) != ((s == kStLocked || s == kStOpen) ? 1 : 0)) Fail("gz-cage: state " + I(s) + " tag / pressable");
+}
+void t_gz_cage_press()
+{
+    using namespace cagebtn;
+    Press p = PressDecide(GzCageFacts(1, 0), 0);
+    if (p.act != kPrWrite || p.newLocked != 0) Fail("gz-cage: UNLOCK on a locked cage - set open and routed");
+    p = PressDecide(GzCageFacts(0, 1), 1);
+    if (p.act != kPrWrite || p.newLocked != 1) Fail("gz-cage: LOCK on an open cage - set locked and routed");
+    p = PressDecide(GzCageFacts(0, 0), 0);
+    if (p.act != kPrAlready) Fail("gz-cage: UNLOCK on a cage already open (it changed since the window was drawn) - nothing, never flipped back");
+    p = PressDecide(GzCageFacts(1, 0), 1);
+    if (p.act != kPrAlready) Fail("gz-cage: LOCK on a cage already locked - nothing");
+    Facts f = GzCageFacts(1, 0); f.mate = 0;
+    if (PressDecide(f, 0).act != kPrRefuse) Fail("gz-cage: a cage that is not a teammate's - refused, nothing changes");
+    f = GzCageFacts(1, 0); f.read = kReadEmpty;
+    if (PressDecide(f, 0).act != kPrRefuse) Fail("gz-cage: an empty cage - refused (no road to the other games)");
+    f = GzCageFacts(1, -1);
+    if (PressDecide(f, 0).act != kPrRefuse) Fail("gz-cage: nobody holds the place - refused: no lock is set here that is not on the wire");
+    f = GzCageFacts(1, 0); f.pend = 1;
+    if (PressDecide(f, 0).act != kPrRefuse) Fail("gz-cage: a change still waiting for the record - refused (one change at a time)");
+    f = GzCageFacts(1, 0); f.broken = 1;
+    if (PressDecide(f, 1).act != kPrRefuse) Fail("gz-cage: a broken lock - refused");
+    f = GzCageFacts(1, 0); f.loading = 1;
+    if (PressDecide(f, 0).act != kPrRefuse) Fail("gz-cage: during a load - refused");
+    f = GzCageFacts(1, 0); f.online = 0;
+    if (PressDecide(f, 0).act != kPrRefuse) Fail("gz-cage: no link to the world - refused: the change could not leave");
+    if (std::string(PressTag(kPrWrite)) != "write" || std::string(PressTag(kPrAlready)) != "already" || std::string(PressTag(kPrRefuse)) != "refused") Fail("gz-cage: PressTag");
+}
+/* the press on the cage record's road, end to end through cagerec.h's own state machine (spawn.cpp CageChangeAtEvent's steps) */
+void t_gz_cage_road()
+{
+    using namespace cagerec;
+    const CageLock shut(1, 0, 40), opened(0, 0, 40);
+    {   /* the friend (B) unlocks the host's cage; the host (H) holds the area. B asks; H writes; the record ends B's wait; H lays it. */
+        CageState b, h;
+        CageOnArrive(b, GzCageRec(2, 1, 0), 0, shut);
+        if (CageOnRead(b, shut, 0, 0, 0) != kCaMarkLaid) Fail("gz-cage road: B's cage does not hold the record before the press");
+        CageOnArrive(h, GzCageRec(2, 1, 0), 0, shut);
+        CageOnRead(h, shut, 1, 0, 0);
+        cagebtn::Facts f = GzCageFacts(1, 0);
+        const cagebtn::Press p = cagebtn::PressDecide(f, 0);
+        if (p.act != cagebtn::kPrWrite) Fail("gz-cage road: the press is not a write");
+        /* CageChangeAtEvent(key, opened): pend at once, routed now */
+        if (b.pend == 0 && b.have != 0 && CageLockSame(b.r.lock, opened)) Fail("gz-cage road: the change is taken for the record's own lock");
+        CagePendSet(b, opened);
+        if (CagePendRoute(b, 0) != kCaAsk) Fail("gz-cage road: another game holds the area - the change is not asked of it");
+        CageOnAsked(b, 0);
+        f.locked = 0; f.pend = b.pend;
+        if (cagebtn::StateOf(f) != cagebtn::kStWaiting || cagebtn::PressDecide(f, 1).act != cagebtn::kPrRefuse) Fail("gz-cage road: while asked, the window waits and a second press is refused");
+        if (CageOnRead(b, opened, 0, 0, 1000) != kCaNothing) Fail("gz-cage road: B's next read sends the change again, or lays the old record over it");
+        /* H takes the request: not stale (made over gen 2, H's record is gen 2) */
+        if (CageRequestDecide(1, 0, h.have, 1, h.r.generation, h.r.lock, b.pendBaseGen, b.pendBaseLock) != kCqWrite) Fail("gz-cage road: the holder does not take B's request");
+        const CageRec w3 = GzCageRec(CageNextGen(h.have, h.r.generation, h.floorGen), 0, 0);
+        if (w3.generation != 3) Fail("gz-cage road: the holder's write is not gen 3");
+        CageOnWrote(h, w3, 77, kCwRequest);
+        if (CageOnRead(h, shut, 1, 0, 2000) != kCaLay) Fail("gz-cage road: the holder does not lay the record it wrote for B on its own cage");
+        CageOnArrive(b, w3, 1, opened);
+        if (b.pend != 0 || CageOnRead(b, opened, 0, 0, 3000) != kCaMarkLaid) Fail("gz-cage road: the record holding the unlock does not end B's wait");
+        f.pend = b.pend;
+        if (cagebtn::StateOf(f) != cagebtn::kStOpen || cagebtn::ViewFor(f, "Ann").button != cagebtn::kLock) Fail("gz-cage road: after the record B's window reads Unlocked with LOCK");
+    }
+    {   /* this game holds the area: the change is written as the record at once and nothing waits */
+        CageState h;
+        CageOnArrive(h, GzCageRec(5, 0, 1), 0, opened);
+        CageOnRead(h, opened, 1, 0, 0);
+        CagePendSet(h, shut);
+        if (CagePendRoute(h, 1) != kCaWrite) Fail("gz-cage road: the holder's press is not written as the record");
+        CageOnWrote(h, GzCageRec(CageNextGen(h.have, h.r.generation, h.floorGen), 1, 1), 9, kCwLive);
+        if (h.pend != 0 || h.r.generation != 6 || h.r.lock.locked != 1) Fail("gz-cage road: the holder's write does not end the change at gen 6, locked");
+    }
+    {   /* nobody holds the area: the press is refused before anything is set (CagePendRoute would only hold it here) */
+        if (cagebtn::PressDecide(GzCageFacts(1, -1), 0).act != cagebtn::kPrRefuse) Fail("gz-cage road: nobody holds the area - not refused");
+        CageState x;
+        CagePendSet(x, opened);
+        if (CagePendRoute(x, -1) != kCaNothing) Fail("gz-cage road: with nobody holding, cagerec sends nothing - the refusal is what keeps the lock off the engine");
+    }
+}
+/* the wiring: the select detour opens the window, the press is acted on at the K2 safe point through CageChangeAtEvent, the window file
+   never writes engine memory, and the door panel's lock button stays off a peer's door (P7C) */
+void t_gz_cage_wiring()
+{
+    const std::string pol = T313ReadFile("../coop-plugin/policy.cpp");
+    const size_t det = pol.find("void detour_BuildingOnSelect(void* b)");
+    const size_t sel = pol.find("coop::CageBtnOnSelect(b);");
+    if (det == std::string::npos || sel == std::string::npos || sel < det || sel > det + 600) Fail("gz-cage: the select detour does not hand the selected building to CageBtnOnSelect");
+    if (pol.find("int PolicyBuildingTeammateSlot(void* b)\n{\n    return PolicyTeammateSlot(FactionOfBuildingPod(b));") == std::string::npos) Fail("gz-cage: the teammate test is not PolicyTeammateSlot on the building's owner faction");
+    if (pol.find("kDoorPanelRetNotAnswered") == std::string::npos) Fail("gz-cage: the P7C door-panel exclusion is gone");
+    const std::string sp = T313ReadFile("../coop-plugin/spawn.cpp");
+    const size_t a = sp.find("// gz-cage (src/common/cagebtn.h; the window: cagebutton.cpp)");
+    const size_t z = sp.find("std::string CageBtnReportToken()");
+    if (a == std::string::npos || z == std::string::npos || z < a) Fail("gz-cage: the spawn.cpp block is not found");
+    else
+    {
+        const std::string blk = sp.substr(a, z - a);
+        if (blk.find("const cagebtn::Press p = cagebtn::PressDecide(f, g_cbPressWant);") == std::string::npos) Fail("gz-cage: the press is not decided by cagebtn::PressDecide at the safe point");
+        if (blk.find("CageChangeAtEvent(key, nf, lv, \"a player's cage button on a teammate's cage\");") == std::string::npos) Fail("gz-cage: the press is not routed through CageChangeAtEvent");
+        if (blk.find("CageBtnFactsOf(key, 0, &f, &c, &lock, &fl, &lv);") == std::string::npos) Fail("gz-cage: the press does not read the cage again with no kept teammate answer");
+        if (blk.find("f->mate = (cage != 0 && PolicyBuildingTeammateSlot(cage) >= 0) ? 1 : 0;") == std::string::npos) Fail("gz-cage: the teammate test is not made again on the occupant's own cage");
+        if (blk.find("if (w != 0 && w->st.blocked != 0 && f->hold == 1) f->hold = -1;") == std::string::npos) Fail("gz-cage: a game the world server refused as writer is taken as the holder");
+        if (blk.find("f->online = StoreLiveReady() ? 1 : 0;") == std::string::npos) Fail("gz-cage: the link to the world is not read");
+        const char* const never[] = { "setPrisonMode", "FreedTakeOut", "PrisonWalkOut", "EscapeOrderPod", "setFaction", "wantsToLock", "SendPrison" };
+        for (size_t i = 0; i < sizeof(never) / sizeof(never[0]); ++i)
+            if (blk.find(never[i]) != std::string::npos) Fail(std::string("gz-cage: the button's block calls ") + never[i] + " - it must only set and route the lock");
+    }
+    const size_t dr = sp.find("void PrisonSafePointDrain()");
+    const size_t rs = sp.find("    RestraintSafePointDrain();    /* P42", dr);
+    const size_t cb = sp.find("    CageBtnSafePointDrain();", dr);
+    if (dr == std::string::npos || rs == std::string::npos || cb == std::string::npos || cb < rs || cb > rs + 300) Fail("gz-cage: the press is not drained at the K2 safe point after the lock watch's writes");
+    if (sp.find("+ CageBtnReportToken();") == std::string::npos) Fail("gz-cage: the button's counters are not on the REPORT line");
+    const std::string ui = T313ReadFile("../coop-plugin/cagebutton.cpp");
+    if (ui.empty()) Fail("gz-cage: cagebutton.cpp not read");
+    if (ui.find("LockBitsWritePod") != std::string::npos || ui.find("CageChangeAtEvent") != std::string::npos) Fail("gz-cage: the window writes or routes a lock itself - only the safe point does");
+    if (ui.find("coop::CageBtnPressQueue(g_key, g_view.wantLocked);") == std::string::npos) Fail("gz-cage: the press does not carry what the button said");
+    if (ui.find("void OnBtn(MyGUI::Widget*) { ::InterlockedExchange(&g_clickBtn, 1); }") == std::string::npos) Fail("gz-cage: the click handler does work (ui.cpp's rule: it only raises a flag)");
+    const std::string co = T313ReadFile("../coop-plugin/coop.cpp");
+    if (co.find("coop::CageBtnTick();") == std::string::npos || co.find("coop::CageBtnTitleTick();") == std::string::npos) Fail("gz-cage: the window's ticks are not called");
+    const std::string bb = T313ReadFile("../coop-plugin/build.bat");
+    if (bb.find(" cagebutton.cpp ") == std::string::npos) Fail("gz-cage: cagebutton.cpp is not in PLUGIN_SRC");
+}
+}   /* namespace suite */
+
+/* gz-shop (2026-12-07): traders never restocked in a co-op world built on Rebirth. Two causes in the host log: (1) a second live
+   squad of one template in one shop building (four "Chasseurs de Tech" of 64655-rebirth.mod in 3384-TwoStorey@12,35) was refused as
+   "unread" for good, asked again every 0.25 in-game hours, and never restocked; (2) a shop record a resident squad's one forced fill
+   made (51317-rebirth.mod, refills=1) was reported as a held, due shop no road reached. The second squad now takes the engine's own
+   restock at its own engine deadline, record-less, on the exact holder only; a record no trader keeps is not counted as silence. */
+#include "shopdup.h"
+namespace suite {
+void t_gz_shop_dup_verdict()
+{
+    using namespace shopdup;
+    /* ShopDupDecide(lever, force, holder, known, anyInside, stockHeld) */
+    if (ShopDupDecide(0, 0, 1, 1, 0, 0) != kDupRun) Fail("gz-shop: the holder, shop known, nobody inside - the second squad's timed restock runs");
+    if (ShopDupDecide(0, 0, 0, 1, 0, 0) != kDupRefuseNotHolder || ShopDupDecide(1, 0, 0, 1, 0, 0) != kDupRefuseNotHolder
+        || ShopDupDecide(0, 1, 0, 1, 0, 0) != kDupRefuseNotHolder) Fail("gz-shop: a game that does not hold the shop's area restocked it");
+    if (ShopDupDecide(0, 0, 1, 0, 0, 0) != kDupRefuseNotKnown || ShopDupDecide(0, 1, 1, 0, 0, 0) != kDupRefuseNotKnown)
+        Fail("gz-shop: a restock ran before the shop's stored counters were in");
+    if (ShopDupDecide(0, 0, 1, 1, 1, 0) != kDupHeldPlayerInside) Fail("gz-shop: a timed restock ran with a player inside the shop");
+    if (ShopDupDecide(0, 1, 1, 1, 0, 1) != kDupSetupKept) Fail("gz-shop: a forced set-up restock replaced the world server's stored stock");
+    if (ShopDupDecide(0, 1, 1, 1, 0, 0) != kDupRun || ShopDupDecide(0, 1, 1, 1, 1, 0) != kDupRun) Fail("gz-shop: a forced restock over counters with no stored stock was refused");
+    if (ShopDupDecide(1, 0, 1, 0, 1, 1) != kDupRun || ShopDupDecide(1, 1, 1, 0, 0, 1) != kDupRun) Fail("gz-shop: the mod's own lever was refused on the holder");
+    for (int a = 0; a < 2; ++a) for (int b = 0; b < 2; ++b) for (int h = 0; h < 2; ++h) for (int k = 0; k < 2; ++k) for (int i = 0; i < 2; ++i) for (int s = 0; s < 2; ++s)
+    {
+        const int v = ShopDupDecide(a, b, h, k, i, s);
+        if (v < 0 || v > kDupMax) Fail("gz-shop: a verdict out of range");
+        if (v == kDupRun && h == 0) Fail("gz-shop: a run off the holder");
+        if (v == kDupRun && a == 0 && k == 0) Fail("gz-shop: a run with the shop not known");
+    }
+    /* the deadline each verdict leaves */
+    if (ShopDupTimer(kDupRun) != kDupTimerEngine) Fail("gz-shop: a run writes a deadline of its own (the engine's restock writes it)");
+    if (ShopDupTimer(kDupSetupKept) != kDupTimerAsEngine) Fail("gz-shop: a kept set-up restock does not set the deadline as the engine would");
+    if (ShopDupTimer(kDupRefuseNotHolder) != kDupTimerRecordOrRetry) Fail("gz-shop: a non-holder's refusal does not follow the building's record");
+    if (ShopDupTimer(kDupRefuseNotKnown) != kDupTimerRetry || ShopDupTimer(kDupHeldPlayerInside) != kDupTimerRetry) Fail("gz-shop: a short wait is not a short step");
+    if (std::string(ShopDupName(kDupRun)) != "run" || std::string(ShopDupName(kDupSetupKept)) != "set-up-kept" || std::string(ShopDupName(99)) != "?")
+        Fail("gz-shop: ShopDupName");
+}
+/* the vanilla rhythm: a lone game restocks a squad each time ActivePlatoon::update finds its deadline passed, and the restock sets
+   deadline = now + the squad's period. The second squad on a steady holder must restock at exactly those times, the same count, and
+   the non-holder never. Before the fix it never restocked anywhere. */
+void t_gz_shop_dup_rhythm()
+{
+    using namespace shopdup;
+    const double period = 24.0, start = 600.0, end = 700.0, step = 0.05;
+    for (int holder = 0; holder < 2; ++holder)
+    {
+        double vanillaDl = 626.38, dl = 626.38;
+        std::vector<double> vanilla, coop;
+        for (int n = 0; start + n * step <= end; ++n)
+        {
+            const double now = start + n * step;
+            if (vanillaDl <= now) { vanilla.push_back(now); vanillaDl = now + period; }
+            if (dl > now) continue;
+            const int v = ShopDupDecide(0, 0, holder, 1, 0, 0);
+            const int tk = ShopDupTimer(v);
+            if (v == kDupRun) { coop.push_back(now); dl = now + period; }   /* the engine's own restock writes its deadline */
+            else if (tk == kDupTimerRecordOrRetry) dl = shoprec::ShopEngineTimer(1, 650.38, now);
+            else dl = now + shoprec::kSrRetryHours;
+        }
+        if (holder == 1 && coop != vanilla) Fail("gz-shop: on a steady holder the second squad's restocks are not the lone game's times");
+        if (holder == 1 && vanilla.size() != 4) Fail("gz-shop: the rhythm check did not see 4 vanilla restocks in 100 in-game hours");
+        if (holder == 0 && !coop.empty()) Fail("gz-shop: a game that does not hold the shop restocked the second squad");
+    }
+    /* the non-holder's deadline: the building's record while it is ahead (log: 667.36 at 648.48), a short step once it passed */
+    if (shoprec::ShopEngineTimer(1, 667.36, 648.48) != 667.36) Fail("gz-shop: a non-holder's second squad does not wait for the building's next refill");
+    if (shoprec::ShopEngineTimer(1, 524.72, 648.48) != 648.48 + shoprec::kSrRetryHours) Fail("gz-shop: a passed record deadline does not give a short step");
+}
+void t_gz_shop_silence_no_trader()
+{
+    using namespace shopdup;
+    if (ShopSilenceCounts(0, 0) != 0) Fail("gz-shop: a record no keeper squad and no trader keeps counted as a silent shop");
+    if (ShopSilenceCounts(0, 1) != 1) Fail("gz-shop: a trader's home with no squad read yet stopped counting");
+    if (ShopSilenceCounts(1, 0) != 1 || ShopSilenceCounts(3, 1) != 1) Fail("gz-shop: a shop with keeper squads read stopped counting");
+    /* the log's case: 4028-TwoStorey@18,35, record 51317-rebirth.mod money 3000 refills=1 deadline 236.90 at now 644.17, squads=0,
+       no trader home seen there - held and due, but not a missed restock */
+    if (shoprec::ShopSilentHeldDue(1, 1, 1, 236.90, 644.17) != 1 || ShopSilenceCounts(0, 0) != 0) Fail("gz-shop: the resident's record is still a silent shop");
+}
+/* the wiring in items.cpp: the duplicate test is ShopCtxRead's last (the second squad's context is whole), the gate sends it to
+   ShopDupRestock before the unread refusal, which runs the engine's restock record-less and never writes the shop record; the
+   silence watch asks ShopSilenceCounts; the counters are on the REPORT */
+void t_gz_shop_wiring()
+{
+    const std::string c = T313ReadFile("../coop-plugin/items.cpp");
+    if (c.empty()) { Fail("gz-shop: could not read items.cpp"); return; }
+    const size_t r0 = c.find("static int ShopCtxRead(void* ap, ShopCtx* c)");
+    const size_t r1 = (r0 == std::string::npos) ? r0 : c.find("c->failAt = kCtxFailClock;", r0);
+    const size_t r2 = (r0 == std::string::npos) ? r0 : c.find("c->failAt = kCtxFailDupName;", r0);
+    const size_t r3 = (r2 == std::string::npos) ? r2 : c.find("c->failAt = kCtxFailNone;", r2);
+    if (r1 == std::string::npos || r2 == std::string::npos || r3 == std::string::npos || !(r1 < r2 && r2 < r3))
+        Fail("gz-shop: ShopCtxRead does not ask the duplicate test last, after the clock");
+    const size_t g0 = c.find("int ShopRestockGate(void* ap, char force)");
+    const size_t g1 = (g0 == std::string::npos) ? g0 : c.find("if (c.failAt == kCtxFailDupName) return ShopDupRestock(ap, c, force);", g0);
+    const size_t g2 = (g0 == std::string::npos) ? g0 : c.find("[SHOP] restock REFUSED unread", g0);
+    if (g1 == std::string::npos || g2 == std::string::npos || g1 > g2) Fail("gz-shop: the gate does not send a second squad to ShopDupRestock before the unread refusal");
+    const size_t d0 = c.find("static int ShopDupRestock(void* ap, const ShopCtx& c, char force)");
+    const size_t d1 = (d0 == std::string::npos) ? d0 : c.find("\n}", d0);
+    if (d0 == std::string::npos || d1 == std::string::npos || d0 > g0) { Fail("gz-shop: ShopDupRestock is missing or after the gate"); return; }
+    const std::string d = c.substr(d0, d1 - d0);
+    const char* need[] = { "ShopHolderExact(c.pos)", "ShopKnownFor(c, k)", "ShopAnyPlayerInside(c.homeKey)", "ItSetupStockHeld(ap, 0, 0, 0)",
+                           "shopdup::ShopDupDecide(", "ItRestockAsFill(ap, force);", "ItKeeperRestockRanHere(ap);", "ItRestockTimerAsEngine(",
+                           "shoprec::ShopEngineTimer(", "c.now + shoprec::kSrRetryHours" };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i) if (d.find(need[i]) == std::string::npos) Fail(std::string("gz-shop: ShopDupRestock lacks: ") + need[i]);
+    const char* never[] = { "ShopSend(", "shoprec::ShopAfterRun(", "ShopMoneyFromPot(", "detour_refreshInventory(", "g_parked" };
+    for (size_t i = 0; i < sizeof(never) / sizeof(never[0]); ++i) if (d.find(never[i]) != std::string::npos) Fail(std::string("gz-shop: ShopDupRestock touches the shop record road: ") + never[i]);
+    if (c.find("if (shopdup::ShopSilenceCounts(nsq, nsq == 0 ? ItThTraderHomeSeen(r.key) : 1) == 0) { ++g_silNoTrader; continue; }") == std::string::npos)
+        Fail("gz-shop: the silence watch does not leave out a record no trader keeps");
+    if (c.find("\" shopSilentNoTrader=\" + N(g_silNoTrader)") == std::string::npos || c.find("\" shopDup[run,notHolder,notKnown,playerInside,setupKept]=\"") == std::string::npos)
+        Fail("gz-shop: the counters are not on the REPORT");
+}
+
+/* ---- animparity (src/common/animparity.h): a copy animating like its owner ------------------------------------------------ */
+
+/* A model of one copy over 60 s of its owner's STATE every 5 s (medical.cpp kStateRefreshSec), 100 ms frames. The copy's engine, as
+   kolook.h / kohold.h record it: a down pose (3 or 4) on a body whose ragdoll bit is off goes back to 0 at the next posture update;
+   on a ragdoll body, unconscious keeps it at 4, else the get-up branch asks 'safe to get up' (the engine itself says no: enemies
+   near) - no plays dead (3), yes stands (ragdoll off, 0). A STATE writes the latch (unconscious 0: the owner is awake) and then the
+   pose by the road under test; the K2 knock lands at the next safe point (unconscious 1, ragdoll on). Returns the copy's pose
+   changes in the last 50 s; *endPose the pose at the end. */
+static int ApCopyModel(int ownerProne, bool newRoad, int startPose, int startRag, int* endPose)
+{
+    int pose = startPose, rag = startRag, unc = 0, knock = 0, changes = 0;
+    for (int t = 0; t < 60000; t += 100)
+    {
+        int before = pose;
+        /* the copy's own posture update first (the frame after a write) */
+        if (rag == 0 && pose >= 3) pose = 0;          /* no down pose on a standing body */
+        else if (rag == 1)
+        {
+            if (unc) pose = 4;
+            else if (pose == 4 || pose == 0 || pose == 3)
+            {
+                bool answer = kohold::SafeToGetUpAnswer(true, false, ownerProne);
+                if (newRoad) answer = animparity::OwnerUpAnswer(answer, ownerProne, false);
+                if (answer) { pose = 0; rag = 0; } else pose = 3;
+            }
+        }
+        if (t >= 10000 && pose != before) ++changes;
+        before = pose;
+        /* then the owner's STATE, when due */
+        if (t % 5000 == 0)
+        {
+            unc = 0;   /* ApplyLatch: the owner's flag and clock */
+            if (pose != ownerProne)
+            {
+                if (newRoad && animparity::PlayDeadRoad(ownerProne, rag) == animparity::kProneKnockFirst) knock = 1;
+                else pose = ownerProne;
+            }
+        }
+        if (knock) { rag = 1; unc = 1; knock = 0; }   /* KnockDrain at the safe point */
+        if (t >= 10000 && pose != before) ++changes;
+    }
+    *endPose = pose;
+    return changes;
+}
+
+void t_ap_play_dead_road()
+{
+    using namespace animparity;
+    if (PlayDeadRoad(3, 0) != kProneKnockFirst) Fail("ap1: the owner playing dead onto a standing copy (ragdoll bit off) is written bare");
+    if (PlayDeadRoad(3, 1) != kProneWrite) Fail("ap1: a copy already a ragdoll does not get the play-dead pose written");
+    if (PlayDeadRoad(3, -1) != kProneWrite) Fail("ap1: an unreadable ragdoll bit does not write as before");
+    for (int p = 0; p <= 4; ++p)
+        if (p != 3 && (PlayDeadRoad(p, 0) != kProneWrite || PlayDeadRoad(p, 1) != kProneWrite)) Fail("ap1: pose " + I(p) + " changed road (only play dead is new)");
+    /* the knock-out pose keeps its own road: kolook.h is unchanged */
+    if (coopkolook::KoPoseRoad(4, true, 0, false) != coopkolook::kKoPoseLeaveFirst) Fail("ap1: the knock-out pose's road changed");
+    /* the 5 s flip, before and after */
+    int endOld = -1, endNew = -1;
+    const int oldChanges = ApCopyModel(3, false, 0, 0, &endOld);
+    const int newChanges = ApCopyModel(3, true, 0, 0, &endNew);
+    if (oldChanges < 10) Fail("ap1 model: the old road does not flip (" + I(oldChanges) + " changes) - the model no longer shows the defect");
+    if (newChanges != 0) Fail("ap1 model: the copy still changes pose " + I(newChanges) + " times in 50 s while its owner plays dead");
+    if (endNew != 3) Fail("ap1 model: the copy does not end playing dead (pose " + I(endNew) + ")");
+}
+
+void t_ap_owner_up_answer()
+{
+    using namespace animparity;
+    /* the owner-plays-dead rule stays first: 'not safe' whatever this step */
+    if (OwnerUpAnswer(kohold::SafeToGetUpAnswer(true, true, 3), 3, false)) Fail("ap2: a copy whose owner plays dead was let stand");
+    if (OwnerUpAnswer(kohold::SafeToGetUpAnswer(true, false, 3), 3, false)) Fail("ap2: owner playing dead, engine not safe - stood");
+    /* the owner up: yes, whatever the engine said */
+    for (int p = 0; p <= 2; ++p)
+        if (!OwnerUpAnswer(false, p, false) || !OwnerUpAnswer(true, p, false)) Fail("ap2: owner up (pose " + I(p) + ") does not let the copy get up");
+    /* the owner knocked out or down: the engine's answer stands */
+    if (OwnerUpAnswer(false, 4, false)) Fail("ap2: owner knocked out (pose 4), engine not safe - stood");
+    if (OwnerUpAnswer(false, 0, true)) Fail("ap2: owner's word knocked out (carried: pose 0 + unconscious) - stood");
+    if (!OwnerUpAnswer(true, 4, false)) Fail("ap2: an engine 'safe' was turned into 'not safe'");
+    /* the reverse flip: a ragdolled copy whose owner stands, the engine judging it unsafe */
+    int endOld = -1, endNew = -1;
+    const int oldChanges = ApCopyModel(0, false, 4, 1, &endOld);
+    const int newChanges = ApCopyModel(0, true, 4, 1, &endNew);
+    if (oldChanges < 10) Fail("ap2 model: the old answer does not flip (" + I(oldChanges) + " changes)");
+    if (newChanges != 0 || endNew != 0) Fail("ap2 model: the copy does not stay up with its owner (" + I(newChanges) + " changes, pose " + I(endNew) + ")");
+}
+
+void t_ap_stance_name()
+{
+    /* the stance names the refuse list held back in the host logs of 2026-12-07 (idle chooser rva 0x51CA59, guard-stance chooser rva 0x51D244) */
+    const char* const yes[] = { "stand 1 sword", "guard 1h", "guard5", "guard4 main", "guard6", "guard polearm", "MA idle1", "Stand 1 Sword" };
+    for (size_t i = 0; i < sizeof(yes) / sizeof(yes[0]); ++i)
+        if (animparity::StanceName(yes[i]) != 1) Fail(std::string("ap3: the stance '") + yes[i] + "' is not let through by name");
+    /* every other refuse-list name from the same logs, and the fight's own names */
+    const char* const no[] = { "walk upper sword", "jog upper sword", "run upper sword", "walk upper", "jog upper", "run upper",
+                               "idle_stand_normal", "idle_stand_guard", "idle_stand_timid", "idle_stand_relax", "sitting idle",
+                               "sitting chair", "medic", "carry me", "jog carrying left", "walk carrying left", "limp L upper",
+                               "jog upper limp R", "swim", "swim idle", "sword ready (carry)", "knockout training", "stonemine",
+                               "chop down static", "sitting dazed", "stand 1", "combatstance", "block high", "", "aimH" };
+    for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); ++i)
+        if (animparity::StanceName(no[i]) != 0) Fail(std::string("ap3: '") + no[i] + "' is let through as a stance");
+    if (animparity::StanceName(0) != 0) Fail("ap3: a null name is a stance");
+    std::string longName(poselayer::kStrMax + 1, 'a');
+    longName.replace(0, 5, "sword");
+    if (animparity::StanceName(longName.c_str()) != 0) Fail("ap3: a name longer than the pose wire takes is a stance");
+}
+
+void t_ap_stance_let_through()
+{
+    using namespace poselayer;
+    using namespace animparity;
+    const unsigned long long img = 0x140000000ull;
+    Range stance[2];
+    stance[0].begin = img + 0x51C920; stance[0].end = img + 0x51CA80;   /* the idle chooser (1.0.65; the paired-partner entry starts at 0x51CA80) */
+    stance[1].begin = img + 0x51CFF0; stance[1].end = img + 0x51D3E0;   /* the guard-stance chooser (1.0.65; the movement blend starts at 0x51D3E0) */
+    /* who started it */
+    if (StanceStarted(kCallerController, 0x51CA59, img, stance, 2) != 1) Fail("ap3: the idle chooser's call (0x51CA59) is not a stance chooser's");
+    if (StanceStarted(kCallerController, 0x51D244, img, stance, 2) != 1) Fail("ap3: the guard-stance chooser's call (0x51D244) is not a stance chooser's");
+    if (StanceStarted(kCallerController, 0x51CF54, img, stance, 2) != 0) Fail("ap3: the walk / run blend's call (0x51CF54) is taken for a stance chooser's");
+    if (StanceStarted(kCallerController, 0x51DEDE, img, stance, 2) != 0) Fail("ap3: the held-slot replay's call (0x51DEDE) is taken for a stance chooser's");
+    if (StanceStarted(kCallerController, 0x51CAFD, img, stance, 2) != 0) Fail("ap3: the paired partner's call ('carry me', 0x51CAFD) is taken for a stance chooser's");
+    if (StanceStarted(kCallerController, 0, img, stance, 2) != 0) Fail("ap3: a note with no return address is a stance chooser's");
+    if (StanceStarted(kCallerTask, 0x51CA59, img, stance, 2) != 0) Fail("ap3: a task's note is a stance chooser's");
+    if (StanceStarted(kCallerController, 0x51CA59, img, stance, 0) != 0) Fail("ap3: no chooser code found still lets a stance through");
+    /* the whole decision: a stance chooser's stance of an owner whose combat mode reads off */
+    if (StanceLetThrough(kCallerController, 1, "stand 1 sword", 0) != 1) Fail("ap3: 'stand 1 sword' of a still owner out of combat is not sent");
+    if (StanceLetThrough(kCallerController, 1, "MA idle1", 0) != 1) Fail("ap3: 'MA idle1' of an owner out of combat is not sent");
+    if (StanceLetThrough(kCallerController, 1, "guard 1h", 1) != 0) Fail("ap3: a guard stance is sent while the owner fights (the fight road drives it)");
+    if (StanceLetThrough(kCallerController, 1, "guard 1h", -1) != 0) Fail("ap3: a guard stance is sent while the owner's combat mode is unread");
+    if (StanceLetThrough(kCallerController, 0, "stand 1 sword", 0) != 0) Fail("ap3: a stance name from another refuse-list function is sent");
+    if (StanceLetThrough(kCallerController, 1, "idle_stand_normal", 0) != 0) Fail("ap3: an idle fidget of the idle chooser is sent");
+    if (StanceLetThrough(kCallerController, 1, "walk upper sword", 0) != 0) Fail("ap3: a walk blend is sent");
+    if (StanceLetThrough(kCallerNone, 1, "stand 1 sword", 0) != 0) Fail("ap3: a state with no start note is sent");
+    /* the earlier rules are untouched */
+    if (LayerStartSendable(kCallerController) != 0 || LayerStartSendable(kCallerNone) != 0 || LayerStartSendable(kCallerTask) != 1)
+        Fail("ap3: poselayer's own refuse rule changed");
+}
+
+void t_ap_hands_probe()
+{
+    using namespace animparity;
+    int fists = 0, sword = 0;
+    if (HandsKind(0, &sword, &fists) != kHandsUnread) Fail("ap4: an unread hand is read");
+    if (HandsKind(1, 0, &fists) != kHandsEmpty) Fail("ap4: empty hands are not 'nothing'");
+    if (HandsKind(1, &fists, &fists) != kHandsFists) Fail("ap4: the fists object is not 'fists'");
+    if (HandsKind(1, &sword, &fists) != kHandsItem) Fail("ap4: a sword is not 'an item'");
+    if (HandsKind(1, &sword, 0) != kHandsItem) Fail("ap4: no fists object makes an item 'fists'");
+    if (BareInFight(0, 1, kHandsEmpty) != 1) Fail("ap4: an unarmed owner's copy in combat holding nothing is not the probe case");
+    if (BareInFight(0, 1, kHandsFists) != 0 || BareInFight(0, 0, kHandsEmpty) != 0 || BareInFight(1, 1, kHandsEmpty) != 0
+        || BareInFight(0, -1, kHandsEmpty) != 0 || BareInFight(0, 1, kHandsUnread) != 0) Fail("ap4: the probe case is wider than its one case");
+}
+
+void t_ap_wiring()
+{
+    const std::string sp = T313ReadFile("../coop-plugin/spawn.cpp");
+    const std::string md = T313ReadFile("../coop-plugin/medical.cpp");
+    const std::string cb = T313ReadFile("../coop-plugin/combat.cpp");
+    if (sp.empty() || md.empty() || cb.empty()) { Fail("ap wiring: spawn.cpp / medical.cpp / combat.cpp not read"); return; }
+    /* 1: the play-dead knock sits at the top of the pose road both ApplyState and ProneParkTick ask, before the knock-out road */
+    const size_t k0 = sp.find("static bool KoPoseLeftToEngine(unsigned int uid, Character* c, int prone, bool latchDowns)");
+    const size_t k1 = sp.find("if (animparity::PlayDeadRoad(prone, bit) == animparity::kProneKnockFirst)", k0 == std::string::npos ? 0 : k0);
+    const size_t k2 = sp.find("KnockPushPlayDead(uid);", k1 == std::string::npos ? 0 : k1);
+    const size_t k3 = sp.find("const int road = coopkolook::KoPoseRoad(prone, latchDowns, bit, leftBefore);", k0 == std::string::npos ? 0 : k0);
+    if (k0 == std::string::npos || k1 == std::string::npos || k2 == std::string::npos || k3 == std::string::npos || !(k1 < k2 && k2 < k3))
+        Fail("ap1 wiring: KoPoseLeftToEngine does not ask the K2 knock for a standing copy before the knock-out road");
+    if (sp.find("if (KoPoseLeftToEngine(uid, c, prone, latchDowns)) return false;") == std::string::npos
+        || sp.find("if (before != prone && !c->hasDied() && KoPoseLeftToEngine(uid, c, prone, parkLatchDowns))") == std::string::npos)
+        Fail("ap1 wiring: ApplyState / ProneParkTick no longer go through KoPoseLeftToEngine");
+    const size_t q0 = cb.find("void KnockPushPlayDead(unsigned int uid)");
+    if (q0 == std::string::npos || cb.find("KnockPush(uid);", q0) == std::string::npos || cb.find("KnockPush(uid);", q0) > q0 + 80)
+        Fail("ap1 wiring: KnockPushPlayDead is not the K2 knock queue (KnockDrain's guards)");
+    /* 2: the second step after the owner-plays-dead rule, with no log on the AI worker */
+    const size_t a0 = md.find("bool detour_isItSafeToGetUp(void* character)");
+    const size_t a1 = md.find("const bool answer = kohold::SafeToGetUpAnswer(true, engine, OwnerLastProne(uid));", a0 == std::string::npos ? 0 : a0);
+    const size_t a2 = md.find("const bool up = animparity::OwnerUpAnswer(answer, OwnerLastProne(uid), OwnerSaysKo(uid));", a1 == std::string::npos ? 0 : a1);
+    const size_t a3 = md.find("return up;", a2 == std::string::npos ? 0 : a2);
+    const size_t a4 = md.find("void InstallCopyGetupAnswer()", a0 == std::string::npos ? 0 : a0);
+    if (a0 == std::string::npos || a1 == std::string::npos || a2 == std::string::npos || a3 == std::string::npos || a4 == std::string::npos || !(a3 < a4))
+        Fail("ap2 wiring: the copy's get-up answer does not take the owner-up step after the owner-plays-dead rule");
+    else if (md.substr(a0, a4 - a0).find("Log(") != std::string::npos) Fail("ap2 wiring: the get-up answer logs off the main thread");
+    if (md.find("\" getupOwnerUp=\" << N(g_getupOwnerUp)") == std::string::npos) Fail("ap2 wiring: getupOwnerUp is not on the REPORT");
+    /* 3: the stance let-through inside the refuse branch of the layer pick, the combat byte read live, the chooser code at install */
+    const size_t s0 = sp.find("static int PoseLayerAction(unsigned int uid, const void* c, int* busy, char* act, int* looped, unsigned int* startRva, int* startKind)");
+    const size_t s1 = sp.find("animparity::StanceStarted(kind, rv, g_layerImageBegin, g_layerStanceRanges, g_layerStanceRangeCount) != 0", s0 == std::string::npos ? 0 : s0);
+    const size_t s2 = sp.find("animparity::StanceLetThrough(kind, 1, name, CombatModeOnPod(c)) != 0", s1 == std::string::npos ? 0 : s1);
+    const size_t s3 = sp.find("if (!poselayer::LayerStartSendable(kind) && !stanceSent)", s2 == std::string::npos ? 0 : s2);
+    const size_t s4 = sp.find("poselayer::CandStep(&it->second, name, ::GetTickCount(), poselayer::kSettleMs)", s3 == std::string::npos ? 0 : s3);
+    if (s0 == std::string::npos || s1 == std::string::npos || s2 == std::string::npos || s3 == std::string::npos || s4 == std::string::npos)
+        Fail("ap3 wiring: the layer pick does not let a stance chooser's stance through (out of combat) before the settle rule");
+    if (sp.find("const int sp0 = (ctl[0] != 0) ? AimRangesPod(ctl[0], g_layerStanceRanges, kAimRangeCap) : 0;") == std::string::npos
+        || sp.find("const unsigned int idleStance = ctl[5 + kLayerStanceIdleStance];") == std::string::npos)
+        Fail("ap3 wiring: the stance choosers' code pieces are not read at install");
+    if (std::string(poselayer::kRefuseDerivedName[2]) != "RefuseIdleStance") Fail("ap3 wiring: derived refuse entry 2 is no longer the guard-stance chooser");
+    if (cb.find("int CombatModeOnPod(const void* c)") == std::string::npos || cb.find("return (*(const unsigned char*)(cc + kRsCombatFlag130) != 0) ? 1 : 0;") == std::string::npos)
+        Fail("ap3 wiring: CombatModeOnPod does not read the combat-mode byte");
+    /* 4: the probe logs only - no draw, no put-away in its blocks */
+    const size_t p0 = cb.find("/* animparity 4 (PROBE, log only): an unarmed owner's copy in combat mode");
+    const size_t p1 = cb.find("if (hand != 0 && hand == HdFistsPod(c)) hand = 0;", p0 == std::string::npos ? 0 : p0);
+    if (p0 == std::string::npos || p1 == std::string::npos) Fail("ap4 wiring: the copy probe is not in HandApplyDrain before the fists mapping");
+    else if (cb.substr(p0, p1 - p0).find("HdDrawPod") != std::string::npos || cb.substr(p0, p1 - p0).find("HdPutAwayPod") != std::string::npos)
+        Fail("ap4 wiring: the copy probe acts on the copy");
+}
+}   /* namespace suite */

@@ -115,6 +115,9 @@ long long PolicyGroupTownHits(const char** why);
 // StandInSlotAnyPod; the team from this game's copy of the team table, TeamSameAnyThread); -1 for any other faction, this game's
 // own, or while this game's player is in no team. ANY THREAD.
 int PolicyTeammateSlot(void* faction);
+// gz-cage: the slot of the CURRENT teammate who owns building b (its owner faction, vtable +0x58, through PolicyTeammateSlot); -1 for
+// any other building (this player's own, a stranger's, a town's) or an unread one. ANY THREAD.
+int PolicyBuildingTeammateSlot(void* b);
 // T-923 review LOW 6: 1 = notebook slot `slot` (a SHOW row's owner) is this game's player's CURRENT teammate (the team table), 0 = not.
 int PolicyTeammateSlotIsMate(int slot);
 // T-923: this game's current teammates' factions (the cells PolicyTeammateFactions keeps, each checked again with

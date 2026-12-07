@@ -160,6 +160,7 @@
 #include "../common/joblever.h"   /* P17 / P43 TEST-ONLY levers: jobtest and `boxdigest ... players` argument shapes, the cage name test */
 #include "../common/setupstock.h"   /* a shop's set-up restock and a keeper's unknown money when the counters hold the world server's stock */
 #include "../common/shoprec.h"      /* one shop building's restock state as one world-server record, and the restock gate's rules */
+#include "../common/shopdup.h"      /* a second keeper squad of one template in one shop building; a shop record no trader keeps */
 #include "../common/doorrec.h"      /* a world door's record id: its BOX_REFUSE goes to the door table (doors.cpp) */
 #include "../common/shopcancel.h"   /* the holder's steps on a home shop trade's cancel and settle-only request, over a copy of the record */
 #include "game/hand.h"   /* PROBE P085: an interior piece is a hand (as build.cpp build1-e / spawn.cpp BED1) */
@@ -274,6 +275,7 @@ static swlogbudget::Gate s_rlSecond;   /* [BOXREC] TEST-ONLY boxtest plainkind *
 static swlogbudget::Gate s_rlSetupKeptLines;   /* [ITEMS] set-up restock REFUSED */
 static swlogbudget::Gate s_rlShopAfterAskLanded;   /* [SHOP] after-sale check key */
 static swlogbudget::Gate s_rlShopDrainRefused;   /* [SHOP] drain refused a */
+static swlogbudget::Gate s_rlShopDupLines;   /* [SHOP] restock second squad */
 static swlogbudget::Gate s_rlShopLapseShownLines;   /* [SHOP] settle */
 static swlogbudget::Gate s_rlShopOutLines;   /* [SHOP] seq outside in */
 static swlogbudget::Gate s_rlShopRecAnswerNamed;   /* [SHOP] holder answer id */
@@ -10231,6 +10233,15 @@ static int ItThWhyOf(void* ap)
     std::map<void*, ItThSquad>::const_iterator f = g_thSquad.find(ap);
     return (f != g_thSquad.end()) ? f->second.why : -1;
 }
+/* gz-shop: 1 = a trader squad's home read as the building `homeKey` names (ItTraderHomePos's last answer of any squad this world) -
+   the silence watch's test that a trader keeps a shop record's building (shopdup::ShopSilenceCounts). Reads only. MAIN THREAD. */
+static int ItThTraderHomeSeen(const std::string& homeKey)
+{
+    if (homeKey.empty()) return 0;
+    for (std::map<void*, ItThSquad>::const_iterator f = g_thSquad.begin(); f != g_thSquad.end(); ++f)
+        if (f->second.why == kThWhyOk && f->second.homeKey == homeKey) return 1;
+    return 0;
+}
 namespace {   /* the same unnamed namespace, reopened (T-164 B4-3) */
 /* MAIN THREAD, once a second from ItemsTick: every loaded NPC squad is asked once, so BOTH games register a trader home's pieces
    whether or not they run the keeper (a copy squad is never asked by the sweep or the hand-off pass) - the stock holder must not
@@ -11506,6 +11517,7 @@ long long g_written = 0, g_sendFailed = 0, g_arrived = 0, g_kept = 0, g_older = 
           g_captured = 0, g_reqNoted = 0, g_reqRepeat = 0, g_annSkipped = 0, g_fellBack = 0, g_dupSquad = 0, g_ctxUnread = 0,
           g_reqAnswered = 0, g_reqRevoked = 0, g_notExact = 0, g_oldRoadRefused = 0, g_recPlatoonOffMain = 0,
           g_reqBelowFloor = 0, g_leaderUnread = 0, g_rebased = 0;
+long long g_dupVerdict[shopdup::kDupMax + 1] = { 0, 0, 0, 0, 0 };   /* gz-shop: a second squad's restock verdicts (shopdup::ShopDupDecide) */
 int g_lines = 0;                                    /* decision lines this world */
 /* THE CANCEL OF A HOME SHOP'S TRADE AT THE HOLDER OF ITS AREA (tail kind 2). flight: this game's writes of each shop record sent and
    neither echoed nor refused (shoprec::ShopFlight) - an echo says which record content the world server stored; cancelWait: the
@@ -11642,25 +11654,27 @@ static int ShopCtxRead(void* ap, ShopCtx* c)
     ItSidOf(c->platoon, kPlatoonGameData, sq, (int)sizeof sq);
     if (sq[0] == 0) return 0;
     c->squad = sq;
-    c->failAt = kCtxFailDupName;
+    const Sector s = SectorOf(c->pos[0], c->pos[2]);
+    c->sx = s.x; c->sy = s.y;
+    c->failAt = kCtxFailClock;
+    if (ShopClockNow(&c->now) == 0) return 0;
+    c->failAt = kCtxFailDupName;   /* gz-shop: asked last, so a second squad's context is whole (its area square and clock read) */
     {   /* the record names a squad by its template: a second live squad of the same template in the same building would share the
-           first's entry (money, refill), so it is refused while the first is read (a squad unread for kNameHoldMs gives the name up) */
+           first's entry (money, refill), so it gets no entry while the first is read (a squad unread for kNameHoldMs gives the name up);
+           the restock gate restocks it record-less at its own engine deadline (ShopDupRestock, shopdup.h) */
         const DWORD t = ::GetTickCount();
         shopst::NameUse& u = shopst::g_nameUse[c->id + "|" + c->squad];
         if (u.ap != 0 && u.ap != ap && (DWORD)(t - u.at) < shopst::kNameHoldMs)
         {
             ++shopst::g_dupSquad;
             if (shopst::g_dupSaid.insert(ap).second)
-                DebugLog("[SHOP] squad " + c->squad + " of shop " + c->id + " REFUSED: another live squad of the same template has that shop's"
-                         " entry - the record cannot tell them apart, so this one has no shop record (no refill, its money by today's roads)");
+                DebugLog("[SHOP] squad " + c->squad + " of shop " + c->id + ": another live squad of the same template has that shop's"
+                         " entry - the record cannot tell them apart, so this one has no shop record; it restocks by the engine's own"
+                         " deadline on the holder, record-less, its money by today's roads (gz-shop)");
             return 0;
         }
         u.ap = ap; u.at = t;
     }
-    const Sector s = SectorOf(c->pos[0], c->pos[2]);
-    c->sx = s.x; c->sy = s.y;
-    c->failAt = kCtxFailClock;
-    if (ShopClockNow(&c->now) == 0) return 0;
     c->failAt = kCtxFailNone;
     return 1;
 }
@@ -12016,6 +12030,53 @@ static void ShopClockLine(const ShopCtx& c, const shopst::Kept* k)
              + " due=" + due + " (T-1130; once per shop squad and holder state per world)");
 }
 
+/* gz-shop: A SECOND KEEPER SQUAD OF ONE TEMPLATE IN ONE SHOP BUILDING (ShopCtxRead kCtxFailDupName; src/common/shopdup.h). The engine
+   asked this squad's restock because its own deadline passed: on the exact holder, the shop known, nobody inside, the engine's own
+   restock runs record-less (the engine writes the squad's next deadline itself); refused, the squad's deadline is set as
+   shopdup::ShopDupTimer says. The keeper's money goes to its runner as a squad with no record entry (ItKeeperRestockRanHere, toRunner
+   1). Nothing is written to the shop record. c: the squad's whole context (only the duplicate test failed). 1 = ran, 2 = refused. */
+static int ShopDupRestock(void* ap, const ShopCtx& c, char force)
+{
+    std::map<std::string, shopst::Kept>::iterator it = shopst::g_rec.find(c.id);
+    shopst::Kept* k = (it != shopst::g_rec.end()) ? &it->second : 0;
+    const int lever = (g_restockOwnForced != 0) ? 1 : 0;
+    const int holder = ShopHolderExact(c.pos);
+    const int known = (holder != 0) ? ShopKnownFor(c, k) : 0;
+    const int inside = (holder != 0 && known != 0 && force == 0 && lever == 0) ? ShopAnyPlayerInside(c.homeKey) : 0;
+    const int stockHeld = (holder != 0 && known != 0 && force != 0 && lever == 0) ? ItSetupStockHeld(ap, 0, 0, 0) : 0;
+    const int v = shopdup::ShopDupDecide(lever, force != 0 ? 1 : 0, holder, known, inside, stockHeld);
+    ++shopst::g_dupVerdict[v];
+    double before = 0.0, after = 0.0;
+    const int haveBefore = ItDoublePod(c.platoon, kPlatoonRefresh, &before);
+    const int timer = shopdup::ShopDupTimer(v);
+    if (v == shopdup::kDupRun)
+    {
+        ++g_restockRan;
+        ItRestockAsFill(ap, force);   /* the restock is a fill: its box moves are folded and pushed whole */
+        ItKeeperRestockRanHere(ap);   /* the pot's money is known here; its runner gets it (no record entry carries it) */
+    }
+    else if (timer == shopdup::kDupTimerAsEngine)
+    {
+        double tb = 0.0, tn = 0.0; int hb = 0, hn = 0;
+        ItRestockTimerAsEngine(ap, &tb, &hb, &after, &tn, &hn);
+    }
+    else if (timer == shopdup::kDupTimerRecordOrRetry)
+        ItWriteDoublePod(c.platoon, kPlatoonRefresh, shoprec::ShopEngineTimer(k != 0 ? 1 : 0, k != 0 ? k->r.deadline : 0.0, c.now));
+    else
+        ItWriteDoublePod(c.platoon, kPlatoonRefresh, c.now + shoprec::kSrRetryHours);
+    const int haveAfter = ItDoublePod(c.platoon, kPlatoonRefresh, &after);
+    if (QuietLogPass(&s_rlShopDupLines, "[SHOP] restock second squad", LogKeyOf(c.homeKey), LogKeyText(c.homeKey)))
+    {
+        const std::string sid = (c.platoon != 0) ? StoreWorldIdOf(c.platoon) : std::string();
+        DebugLog("[SHOP] restock second squad: squad=" + (sid.empty() ? std::string("?") : sid) + " template=" + c.squad + " shop='" + c.homeKey
+                 + "' verdict=" + shopdup::ShopDupName(v) + " force=" + N((long long)force) + " now=" + ShopD(c.now)
+                 + " engineDeadline " + (haveBefore != 0 ? ShopD(before) : std::string("?")) + "->" + (haveAfter != 0 ? ShopD(after) : std::string("?"))
+                 + " - another live squad of this template holds the shop record's entry; this one restocks by its own engine deadline on"
+                 + " the holder, nothing written to the record (gz-shop; counted shopDup[run,notHolder,notKnown,playerInside,setupKept])");
+    }
+    return (v == shopdup::kDupRun) ? 1 : 2;
+}
+
 // ================= T-1292 (owner 1604 a): WHY A HELD, DUE SHOP GOT NO RESTOCK CALL - release log lines =================
 // A shop whose record this game keeps, whose area the area map names this game for, and whose record deadline has passed is asked
 // to refill on two roads: the holder's 1-s pass (ItTraderHomeTick -> ShopTraderTick -> the gate, a start at most every 5 s per
@@ -12064,6 +12125,7 @@ static std::map<std::string, SilShop> g_silShop;   /* shop id -> its roads' last
 static std::map<std::string, long long> g_silN;    /* "id|reason" -> skips counted, "id|silence" -> silence lines; the launch's */
 static long long g_silSkip[kSilReasons] = { 0 };
 static long long g_silSkipLines = 0, g_silSkipCapped = 0, g_silSilenceLines = 0, g_silSilenceCapped = 0;
+static long long g_silNoTrader = 0;   /* gz-shop: silence episodes of a held, due record no trader keeps (shopdup::ShopSilenceCounts) - no line */
 static void ShopSilentLearn(void* ap, const ShopCtx& c)
 {
     if (c.platoon == 0 || c.id.empty()) return;
@@ -12248,6 +12310,9 @@ void ShopSilentWatch()
             ++nseen;
             if (seen == 0 || (DWORD)(t - q->second.seenAt) < (DWORD)(t - seen->seenAt)) { seen = &q->second; seenPl = q->first; }
         }
+        /* gz-shop: no keeper squad read for this building and no trader squad living in it - a resident squad's record; the engine asks
+           it no restock in a lone game either, so it is not a missed restock: counted, no line */
+        if (shopdup::ShopSilenceCounts(nsq, nsq == 0 ? ItThTraderHomeSeen(r.key) : 1) == 0) { ++g_silNoTrader; continue; }
         if (seen == 0) ShopSilentSkip(kSilRoadReask, nsq == 0 ? kSilNoSquad : kSilNoActive, it->first, &it->second, 0, tmpl, now);
         long long& shopLines = g_silN[it->first + "|silence"];
         if (shoprec::ShopSilenceLineOk(g_silSilenceLines, shopLines) == 0) { ++g_silSilenceCapped; continue; }
@@ -12275,7 +12340,11 @@ static std::string ShopSilentReport()
     std::string s = " shopSilentSkip[noLeader,noHome,traderOff,traderUnread,shopUnread,notHolder,notKnown,noActiveChar,noSquadKnown,full,unsent,playerInside,gateOther]=";
     for (int i = 0; i < kSilReasons; ++i) s += (i != 0 ? "," : "") + N(g_silSkip[i]);
     return s + " shopSilent[skipLines,skipCapped,silenceLines,silenceCapped,squads,shops]=" + N(g_silSkipLines) + "," + N(g_silSkipCapped)
-         + "," + N(g_silSilenceLines) + "," + N(g_silSilenceCapped) + "," + N((long long)g_silSq.size()) + "," + N((long long)g_silShop.size());
+         + "," + N(g_silSilenceLines) + "," + N(g_silSilenceCapped) + "," + N((long long)g_silSq.size()) + "," + N((long long)g_silShop.size())
+         + " shopSilentNoTrader=" + N(g_silNoTrader)
+         + " shopDup[run,notHolder,notKnown,playerInside,setupKept]=" + N(shopst::g_dupVerdict[shopdup::kDupRun]) + ","
+         + N(shopst::g_dupVerdict[shopdup::kDupRefuseNotHolder]) + "," + N(shopst::g_dupVerdict[shopdup::kDupRefuseNotKnown]) + ","
+         + N(shopst::g_dupVerdict[shopdup::kDupHeldPlayerInside]) + "," + N(shopst::g_dupVerdict[shopdup::kDupSetupKept]);
 }
 int ShopRestockGate(void* ap, char force)
 {
@@ -12284,6 +12353,7 @@ int ShopRestockGate(void* ap, char force)
     {
         ShopSilentUnread(ShopSilentRoad(), ap, c, 1);   /* T-1292: the gate entered, its shop unread - a skip of a held, due shop is logged */
         if (shoprec::ShopUnreadVerdict(c.leaderRead, c.home != 0 ? 1 : 0) == 0) return 0;   /* a read leader with no home building: the road below */
+        if (c.failAt == kCtxFailDupName) return ShopDupRestock(ap, c, force);   /* gz-shop: a second squad of one template - its own engine deadline, record-less */
         /* a squad whose leader does not read now (it may keep a shop), or a keeper with a home whose shop does not read now (its key,
            squad, clock - e.g. during a load - or a second squad of one name): refused, asked again soon; a forced call waits for the
            shop's record (parked) */

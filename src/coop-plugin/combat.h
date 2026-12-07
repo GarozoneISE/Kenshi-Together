@@ -87,6 +87,13 @@ void NoteKnockEdgeAnyThread(const void* character);
 // while the worker thread is paused. A copy's knock is applied there, never from our per-frame code.
 void InstallKnockSafePoint();
 
+// animparity 1 (src/common/animparity.h PlayDeadRoad): the copy uid's owner plays dead while the copy stands - the K2 knock is
+// queued for it (applied at the same safe point, with the same guards). MAIN THREAD.
+void KnockPushPlayDead(unsigned int uid);
+
+// animparity 3: character c's combat-mode byte (CombatClass +0x130): 1 on, 0 off, -1 unread. SEH read. Any thread.
+int CombatModeOnPod(const void* c);
+
 // T-211 / H054: one exclusive lock around GameWorld::getObjectsWithinBox 0x7857A0 (the AI worker's combat
 // attack-zone scan reads PhysX shapes) and PhysicsActual::_destroy 0x7DB0E0 (the physics thread releases a
 // knocked-down character's old hull actor), so a query never reads a shape whose actor is being released.

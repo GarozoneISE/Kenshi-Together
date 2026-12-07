@@ -54467,6 +54467,15 @@ const TestRow kTests[] =
     { "gz_onebody_person",                                            t_gz_onebody_person },
     { "gz_onebody_verdict",                                           t_gz_onebody_verdict },
     { "gz_onebody_cage_reload",                                       t_gz_onebody_cage_reload },
+    { "gz_cage_select",                                               t_gz_cage_select },   /* gz-cage: the lock button on a teammate's cage */
+    { "gz_cage_state",                                                t_gz_cage_state },
+    { "gz_cage_press",                                                t_gz_cage_press },
+    { "gz_cage_road",                                                 t_gz_cage_road },
+    { "gz_cage_wiring",                                               t_gz_cage_wiring },
+    { "gz_shop_dup_verdict",                                          t_gz_shop_dup_verdict },   /* gz-shop: a second keeper squad's restock */
+    { "gz_shop_dup_rhythm",                                           t_gz_shop_dup_rhythm },
+    { "gz_shop_silence_no_trader",                                    t_gz_shop_silence_no_trader },
+    { "gz_shop_wiring",                                               t_gz_shop_wiring },
     { "t1079_give_whole_stack",                                       t_t1079_give_whole_stack },
     { "t1079_give_part_stack",                                        t_t1079_give_part_stack },
     { "t1079_give_onto_stack",                                        t_t1079_give_onto_stack },
@@ -55916,6 +55925,12 @@ const TestRow kTests[] =
     , { "t1533e_holder_edge", t_t1533e_holder_edge }   /* T-1533 re-check: a save refused for want of a fresh holder answer is sent at the next map, once; the itemtake pointer cleared */
     , { "t1533e_itemtake_split_road", t_t1533e_itemtake_split_road }   /* T-1533 (F2398): itemtake's part of a box's stack takes the screen's split hook and held-split road, as a player's split drag */
     , { "t1429_joblog", t_t1429_joblog }   /* T-1429 (owner 1972) LOG ONLY: the [JOBS] words and pacing; the restore hold line's failed-condition words */
+    , { "ap_play_dead_road", t_ap_play_dead_road }   /* animparity 1: owner plays dead onto a standing copy - knock first, no 5 s flip */
+    , { "ap_owner_up_answer", t_ap_owner_up_answer }   /* animparity 2: a copy whose owner is up gets up */
+    , { "ap_stance_name", t_ap_stance_name }   /* animparity 3: weapon / guard / martial-arts stance names */
+    , { "ap_stance_let_through", t_ap_stance_let_through }   /* animparity 3: a stance chooser's stance of an owner out of combat */
+    , { "ap_hands_probe", t_ap_hands_probe }   /* animparity 4 (probe): an unarmed owner's copy in combat - fists or nothing */
+    , { "ap_wiring", t_ap_wiring }   /* animparity 1-4: the plugin's wiring */
 };
 
 }   /* namespace suite */

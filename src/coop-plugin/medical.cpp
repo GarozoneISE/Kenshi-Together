@@ -77,6 +77,7 @@ static unsigned long long kMig3Knockout = 0; static coop::AddrReg kMig3Knockout_
 static unsigned long long kMig3MedicalUpdate = 0; static coop::AddrReg kMig3MedicalUpdate_reg("MedicalSystem_healthTick", &kMig3MedicalUpdate);   /* Steam_1.0.65 0x651570 */
 static unsigned long long kT540SafeGetUp = 0; static coop::AddrReg kT540SafeGetUp_reg("Character_isItSafeToGetUp", &kT540SafeGetUp);   /* T-540 D1: Steam_1.0.65 0x5C99C0, 1.0.68 0x5CA450 (called only from 0x5CF620's get-up branch) */
 #include "../common/kohold.h"   /* T-540 D1: the copy's knockout hold and its 'safe to get up' answer - pure decisions */
+#include "../common/animparity.h"   /* animparity 2: a copy whose owner is up gets up instead of playing dead by itself */
 #include "hooks.h"   /* mig1: coop::AddHook (own MinHook) */
 
 #define WIN32_LEAN_AND_MEAN
@@ -460,6 +461,7 @@ volatile LONG64 g_koHoldEndOwnerGone = 0;    // ended because the owner's game i
 volatile LONG64 g_koHoldUndone = 0;          // fold 1 R2: a raise taken back - the owner's awake word landed while it was written
 volatile LONG64 g_getupAskedCopy = 0;        // 'safe to get up' asked for a copy
 volatile LONG64 g_getupNotSafe = 0;          // ... answered 'not safe' where the engine said safe: the owner plays dead
+volatile LONG64 g_getupOwnerUp = 0;          // animparity 2: ... answered 'safe' where the engine said not safe: the owner is up
 const int kKoHoldLines = 20;
 struct KoHoldStart { volatile LONG ready; unsigned int uid; float clock; float raiseTo; };
 KoHoldStart g_koHoldStart[kKoHoldLines];
@@ -682,7 +684,11 @@ bool detour_isItSafeToGetUp(void* character)
     InterlockedIncrement64(&g_getupAskedCopy);
     const bool answer = kohold::SafeToGetUpAnswer(true, engine, OwnerLastProne(uid));
     if (answer != engine) InterlockedIncrement64(&g_getupNotSafe);
-    return answer;
+    // animparity 2: the owner is up (its latest word pose 0-2, not knocked out) - the copy gets up too instead of playing dead by
+    // itself until the owner's next STATE stands it (a flip every STATE, 5 s)
+    const bool up = animparity::OwnerUpAnswer(answer, OwnerLastProne(uid), OwnerSaysKo(uid));
+    if (up != answer) InterlockedIncrement64(&g_getupOwnerUp);
+    return up;
 }
 
 void InstallCopyGetupAnswer()
@@ -2226,6 +2232,7 @@ void ReportMedical()
        << " koHoldUndone=" << N(g_koHoldUndone)   /* T-540 fold 1 R2 */
        << StateReliableToken()   /* T-540 fold 3 */
        << " getupCopy[asked,notSafe]=" << N(g_getupAskedCopy) << "," << N(g_getupNotSafe)
+       << " getupOwnerUp=" << N(g_getupOwnerUp)   /* animparity 2 */
        << " hungerCarried=" << N(g_hungerCarried)          /* par5 (parity P5) */
        << " hungerApplied=" << N(g_hungerApplied)
        << " hungerHeld=" << N(g_hungerHeld)

@@ -31,6 +31,7 @@
 #include "../common/spimport.h"      /* T-1096 (owner 1234 e): a look-alike's copy id - made from its original, never found by name */
 #include "../common/stalecopy.h"  /* a repeat SPAWN over a stale copy; a copy whose owner is in an area not loaded here */
 #include "../common/poselayer.h"  /* T-307: the layer table's held state as a pose - the pick and the settle rule */
+#include "../common/animparity.h" /* a standing copy knocked before its owner's play-dead pose; a weapon stance from a refuse-list chooser sent as a pose */
 #include "../common/aimstamp.h"   /* T-330: the owner's aim stamp, its word and the copy's step */
 #include "../common/carrykeep.h"  /* T-1411 (F1274): a body copy the copy carry holds is kept updated as if on this game's camera */
 #include "../common/fightdetail.h"  /* T-1481 (owner 1921 b): the fight detail modes on the same keep-updated hook, the loaded-area test, the counters */
@@ -109,6 +110,7 @@ namespace coop { void LiveMemoForgetAddress(const void* obj); }   /* beside Live
 namespace coop { bool WorldsyncLoadGapClosed(); }   /* T-1508 fold: worldsync.cpp - this world load's gap has closed (uidkeep::LoadGapCloses) */
 namespace coop { void WorldsyncUidRevived(unsigned int uid); }   /* worldsync.cpp: a uid adopted again for a new body - the old body's owed withdrawal and hand-over hold go */
 namespace coop { int GroundTerrainHeightAt(float x, float z, float* out); }   /* combat.cpp: the terrain height at (x,z) - 1 a height, 0 no terrain, -1 not read */
+namespace coop { void KnockPushPlayDead(unsigned int uid); int CombatModeOnPod(const void* c); }   /* combat.cpp (animparity 1, 3): the K2 knock for a standing copy whose owner plays dead; a character's combat-mode byte */
 namespace coop { bool EffectKoHoldsKnockdown(unsigned int victimUid); }   /* effect.cpp: a sneak knockout of the copy awaits its verdict */
 namespace coop { bool EffectBurnOpen(unsigned int body, unsigned int carrier, bool hasPos, float x, float y, float z); }   /* effect.cpp (T-1262): a copy burned here - its owner asked to end it */
 namespace coop { void* ItHeldBuildingOf(void* c); }
@@ -137,6 +139,8 @@ namespace coop { void P210NoteMade(unsigned int uid, int kind); void P210CopyDes
 #include "stats.h"          // S1: ApplyRemoteStats at the end of both ApplyRemoteSpawn branches
 #include "../common/prisonwire.h"   /* arrest2: MSG_PRISON */
 #include "../common/cagerec.h"     /* T-860: a cage's lock as its own world record */
+#include "../common/cagebtn.h"     /* gz-cage: the mod's lock button on a teammate's cage - its facts, view and press decision */
+#include "cagebutton.h"            /* gz-cage: CageBtnSafePointDrain / CageBtnReportToken, defined below beside CageLockPickNote */
 #include "../common/treatwire.h"    /* heal1: MSG_TREAT */
 #include "../common/cageask.h"     /* a guard's caging asked of the owner until it is answered */
 #include "../common/actowed.h"     /* T-860 / T-859 (owner 1551 a): an act on an away player's character is owed */
@@ -2332,6 +2336,7 @@ long long g_latchHeld              = 0;  // crash1: STATEs whose knock-out latch
 long long g_latchAppliedAfterPark  = 0;  // T-601 D1: held latches ProneParkTick applied with their parked pose
 std::map<unsigned int, bool> g_koPoseLeft;   // copies whose knock-out pose was left to their own engine this knockdown (value unused since T3024: the lines are g_koPoseLogSeen's)
 long long g_koPoseLeftToEngine     = 0;  // knock-out poses left to the copy's own engine, first time this knockdown (kolook.h KoPoseRoad)
+long long g_playDeadKnockAsked     = 0;  // animparity 1: owner play-dead STATEs onto a standing copy (ragdoll bit off) that asked the K2 knock instead of a bare write
 long long g_koPoseLeftAgain        = 0;  // T-540: later STATEs of the same knockdown that still found the ragdoll bit off - left again
 long long g_koPoseWroteOnRagdoll   = 0;  // T-540: a pose left before, written once the copy's ragdoll bit was on
 long long g_koPoseRoadWrite[2]     = { 0, 0 };   // T-540 (T3024, log only): pose-4 writes onto a copy, ragdoll bit on / unreadable (kolook.h KoPoseWriteSlot)
@@ -5377,7 +5382,8 @@ void ReportSpawns()
        << " latchAppliedAfterPark=" << S(g_latchAppliedAfterPark)
        << " koPoseLeftToEngine=" << S(g_koPoseLeftToEngine)   // T-601 D1
        << " t540[koPoseLeftAgain,koPoseWroteOnRagdoll,koPoseRoadWriteBit1,koPoseRoadWriteBitUnreadable]=" << S(g_koPoseLeftAgain) << "," << S(g_koPoseWroteOnRagdoll)
-       << "," << S(g_koPoseRoadWrite[0]) << "," << S(g_koPoseRoadWrite[1]);   // T-540 (T3024): appended at the end; flat names - tools/parity_compare.py TOKEN_RE reads one [...] group
+       << "," << S(g_koPoseRoadWrite[0]) << "," << S(g_koPoseRoadWrite[1])   // T-540 (T3024): appended at the end; flat names - tools/parity_compare.py TOKEN_RE reads one [...] group
+       << " playDeadKnockAsked=" << S(g_playDeadKnockAsked);   // animparity 1
     for (std::map<unsigned int, RootObjectBase*>::const_iterator it = g_spawned.begin();
          it != g_spawned.end(); ++it)
     {
@@ -8227,6 +8233,20 @@ static bool KoPoseLeftToEngine(unsigned int uid, Character* c, int prone, bool l
 {
     const bool leftBefore = g_koPoseLeft.find(uid) != g_koPoseLeft.end();
     const int bit = KoRagdollBitPod(c);
+    // animparity 1: the owner plays dead (3) and this copy's ragdoll bit is off - written bare, the copy's posture update would put
+    // it back to standing at once and the next STATE (5 s) would write it again. The K2 knock goes first; the pose is written by the
+    // first STATE that finds the bit on, or the copy's own get-up decision plays dead (its owner plays dead: not safe, kohold.h).
+    if (animparity::PlayDeadRoad(prone, bit) == animparity::kProneKnockFirst)
+    {
+        g_koPoseLeft.erase(uid);
+        KnockPushPlayDead(uid);
+        ++g_playDeadKnockAsked;
+        static swlogbudget::Gate s_qPlayDead;   /* each character's play-dead knock lines: about 5 a minute */
+        SW_RATELOG(s_qPlayDead, "[M4] play dead knock", (unsigned long long)uid, SW_UIDKEY, "[M4] play dead knock uid=" + S((long long)uid)
+                 + " poseBefore=" + S((long long)(int)c->poseState()) + " ragBit=0 - the owner plays dead and the copy stands: the K2 knock is"
+                   " asked first, the pose follows once its ragdoll is on (playDeadKnockAsked=" + S(g_playDeadKnockAsked) + ")");
+        return true;
+    }
     const int road = coopkolook::KoPoseRoad(prone, latchDowns, bit, leftBefore);
     if (road == coopkolook::kKoPoseWrite)
     {
@@ -9985,6 +10005,11 @@ int g_layerCtlRangeCount = 0;
 const int kLayerTurretTask = 10;        // T-890 TURRET: g_layerTaskRva's turret-manning job row (AnimTaskCombatStance)
 poselayer::Range g_layerTurretRanges[kAimRangeCap];   // its code pieces (MAIN THREAD: written at install, read by PoseWatchTick)
 int g_layerTurretRangeCount = 0;
+const int kLayerStanceIdleStance = 2;   // animparity 3: poselayer.h's derived refuse entry RefuseIdleStance (the idle / guard-stance chooser)
+poselayer::Range g_layerStanceRanges[2 * kAimRangeCap];   // animparity 3: the idle chooser's (AnimCtlIdle row) and the guard-stance chooser's code pieces (MAIN THREAD: written at install)
+int g_layerStanceRangeCount = 0;
+long long g_poseStanceLetThrough = 0;   // owner: animparity 3 - a refused stance chooser's weapon / guard stance of a still owner out of combat, sent as a pose (each time a character's pick changes)
+long long g_poseStanceCombatRefused = 0;   // owner: animparity 3 - the same stance kept refused because the owner's combat mode read on or unread
 unsigned long long g_layerImageBegin = 0, g_layerImageEnd = 0;
 long long g_layerCallsMain = 0;         // detour: layer-play calls on the main thread (only that thread writes it)
 long long g_layerCallsOffMain = 0;      // detour: ... off the main thread (interlocked)
@@ -11343,12 +11368,21 @@ static int PoseLayerAction(unsigned int uid, const void* c, int* busy, char* act
     if (r != 1) { if (it != g_poseLayerCand.end()) g_poseLayerCand.erase(it); g_poseLayerNotAllowedLast.erase(uid); return 0; }
     unsigned int rv = 0;
     const int kind = (g_layerStartOn == 1) ? poselayer::StartFind(&g_layerStarts, anim, rec, &rv) : poselayer::kCallerNone;
-    if (!poselayer::LayerStartSendable(kind))   // decision 1236 a: a refuse-list starter's state ('jog upper', idles, stances, aim) or no note is never a pose
+    // animparity 3: a weapon / guard / martial-arts stance the idle chooser or the guard-stance chooser started ('stand 1 sword',
+    // 'guard 1h', 'MA idle1') goes through after all while this owner stands still out of combat; every other refuse-list state
+    // (fidgets, the walk / run blends, carry me, aim, bed) and any stance while the owner's combat mode reads on or unread stay refused
+    const bool stance = !poselayer::LayerStartSendable(kind)
+        && animparity::StanceStarted(kind, rv, g_layerImageBegin, g_layerStanceRanges, g_layerStanceRangeCount) != 0
+        && animparity::StanceName(name) != 0;
+    const bool stanceSent = stance && animparity::StanceLetThrough(kind, 1, name, CombatModeOnPod(c)) != 0;
+    if (!poselayer::LayerStartSendable(kind) && !stanceSent)   // decision 1236 a: a refuse-list starter's state ('jog upper', idles, stances, aim) or no note is never a pose
     {
+        if (stance) ++g_poseStanceCombatRefused;   /* frames: a stance kept refused while its owner fights */
         PoseLayerNotAllowedSeen(uid, name, kind, rv);
         if (it != g_poseLayerCand.end()) g_poseLayerCand.erase(it);
         return 0;
     }
+    if (stanceSent && (it == g_poseLayerCand.end() || std::strcmp(it->second.name, name) != 0)) ++g_poseStanceLetThrough;
     g_poseLayerNotAllowedLast.erase(uid);
     if (it == g_poseLayerCand.end())
     {
@@ -11923,6 +11957,7 @@ void PoseWatchTick()
                              + std::string(pw.action) + "' started by "
                              + (layerStartKind == poselayer::kCallerUnknown ? std::string("unknown caller rva ") + srv
                                 : layerStartKind == poselayer::kCallerTask ? std::string("task rva ") + srv
+                                : layerStartKind == poselayer::kCallerController ? std::string("a stance chooser on the refuse list, let through (still, out of combat) rva ") + srv
                                 : std::string("a starter not read on this busy frame (the settled pick was kept)"))
                              + " (current-action slot empty: the layer table's held state)");
                 }
@@ -12263,6 +12298,7 @@ std::string PoseReportToken()
          + " poseLayerFaults=" + S(g_poseLayerFaults)   /* T-307 */
          + " poseLayerNotAllowed=" + S(g_poseLayerNotAllowed)   /* T-307 review */
          + " poseLayerAllowedUnknown=" + S(g_poseLayerAllowedUnknown)   /* T-890 decision 1236 a */
+         + " poseStanceLetThrough=" + S(g_poseStanceLetThrough) + " poseStanceCombatRefused=" + S(g_poseStanceCombatRefused)   /* animparity 3 */
          + " poseLayerStart[on,callsMain,callsOffMain,task,ctl,unknown,outside,outsideLost,full,dropped,refCtl,refNone]="
          + S((long long)g_layerStartOn) + "," + S(g_layerCallsMain) + "," + S(::InterlockedCompareExchange64(&g_layerCallsOffMain, 0, 0))
          + "," + S(::InterlockedCompareExchange64(&g_layerNoteTask, 0, 0)) + "," + S(::InterlockedCompareExchange64(&g_layerNoteCtl, 0, 0))
@@ -12363,6 +12399,14 @@ void InstallPoseLayerStart()
         g_layerCtlRangeCount = nCtl;
         const int tp = (task[kLayerTurretTask] != 0) ? AimRangesPod(task[kLayerTurretTask], g_layerTurretRanges, kAimRangeCap) : 0;
         g_layerTurretRangeCount = (tp > 0) ? tp : 0;   /* T-890 TURRET: none found = the turret pose stays refused by name */
+        /* animparity 3: the two stance choosers' code pieces - the idle chooser (AnimCtlIdle row, ctl[0]) and the guard-stance chooser
+           (derived entry RefuseIdleStance); none found = their stances stay refused */
+        g_layerStanceRangeCount = 0;
+        const int sp0 = (ctl[0] != 0) ? AimRangesPod(ctl[0], g_layerStanceRanges, kAimRangeCap) : 0;
+        if (sp0 > 0) g_layerStanceRangeCount = sp0;
+        const unsigned int idleStance = ctl[5 + kLayerStanceIdleStance];
+        const int sp1 = (idleStance != 0) ? AimRangesPod(idleStance, g_layerStanceRanges + g_layerStanceRangeCount, kAimRangeCap) : 0;
+        if (sp1 > 0) g_layerStanceRangeCount += sp1;
         if (coop::AddHook((void*)(base + kAnimLayerPlayRva), (void*)&detour_animLayerPlay, (void**)&g_layerPlayOrig) != coop::SUCCESS
             || g_layerPlayOrig == 0)
             why = "AddHook on the layer play failed";
@@ -12371,6 +12415,7 @@ void InstallPoseLayerStart()
         + S((long long)unplaced) + " call sites in no function), " + S((long long)nTask) + " task and " + S((long long)nCtl)
         + " controller code ranges, listed tasks without a row " + S((long long)tasksMissing) + ", without a call "
         + S((long long)tasksSilent) + ", turret job code pieces " + S((long long)g_layerTurretRangeCount)
+        + ", stance chooser code pieces " + S((long long)g_layerStanceRangeCount)
         + ", stack walk " + (g_layerCapture != 0 ? "found" : "MISSING");
     if (why.empty())
     {
@@ -14975,6 +15020,7 @@ void PrisonSafePointDrain()
     TreatTestSafePointDrain();    /* treattest: the lever's bandage raise, at this same safe point */
     KitGiveSafePointDrain();      /* kitgive: the lever's items, at this same safe point */
     RestraintSafePointDrain();    /* P42: restraint lock writes (a copy taking its owner's word, the owner opening on a request) */
+    CageBtnSafePointDrain();      /* gz-cage: a press of the mod's lock button on a teammate's cage - set here and routed to the cage's record */
     FreedInDrain();               /* T-980: a copy's game's freeing raised on our prisoner - after the lock-open requests queued before it */
     if (g_prisonOps.empty()) return;
     if (EngineWritesBlocked())
@@ -17020,7 +17066,8 @@ std::string CageRecReportToken()
          + S(g_cgAnsNotHolder) + "," + S(g_cgAnsNone) + "," + S(g_cgRefused) + "," + S(g_cgConfirmed) + "," + S(g_cgSendFailed) + ","
          + S(g_cgWordRetired) + "," + S(g_cgMapSent) + "," + S(g_cgFwdSent) + "," + S(g_cgGone) + "," + S(g_cgBad) + "," + S(g_cgFull) + ","
          + S(g_cgEventChange) + "," + S(g_cgCagedLive) + "," + S(g_cgFreedOpened) + "," + S(g_cgReqStale) + "," + S(g_cgAnsTaken) + "," + S(g_cgAnsStale) + "," + S((long long)g_cageRows.size())
-         + " cageLevelFromPiece=" + S(g_cgPieceLevel);
+         + " cageLevelFromPiece=" + S(g_cgPieceLevel)
+         + CageBtnReportToken();   /* gz-cage: the mod's lock button on a teammate's cage */
 }
 
 // One restraint of one character as the watch handles it. Returns RestraintRead's answer: 1 read (s.openHere is this read's),
@@ -17248,6 +17295,128 @@ void CageLockPickNote(void* cage, void* lock)
     if (cage == 0 || lock == 0 || !PlausiblePtr(lock) || ObjectPositionKey(cage, k, (int)sizeof(k), 0, 3, 1) == 0) return;
     if (LockBitsReadPod(lock, &f, &lv) != 1) return;
     CageChangeAtEvent(std::string(k), f, lv, "the engine's pick opened it");
+}
+
+// gz-cage (src/common/cagebtn.h; the window: cagebutton.cpp): THE MOD'S LOCK BUTTON ON A TEAMMATE'S CAGE. The cage is named by its
+// position key, as PoseBedKeyFromHand and CageLockPickNote name it, and read only through the character this game last read in it
+// (still in a cage of that very key) - no building pointer is kept from one frame to the next. A press is acted on at the K2 safe point
+// (PrisonSafePointDrain, beside the lock watch's own writes): read again, decided (cagebtn::PressDecide), this game's cage lock set and
+// the change routed at once by CageChangeAtEvent - the record written when this game holds the cage's area, the holder asked
+// (BOX_LOCK kBlmCage) when another game does. The press is refused while no game holds the area, so no lock is set here that is not
+// on the wire. The prisoner is never moved and its side never decided here: only the base game's release does that.
+int BoxLockCagePod(void* b, int* cage);   /* items.cpp: 1 read (*cage = its record name says cage), 0 not read */
+namespace {
+std::string g_cbPressKey;
+int g_cbPressWant = 0, g_cbPressQueued = 0;
+long long g_cbSelects = 0, g_cbPresses = 0, g_cbWritten = 0, g_cbAlready = 0, g_cbRefused = 0, g_cbWriteFailed = 0, g_cbDropped = 0;
+// the cage's occupant read: 1 read (*c, *lock, *fl, *lv - the occupant sits in the cage of this key and it has a lock), 0 nobody this
+// game follows sits in it (or its cage has no lock object), -1 not read
+int CageBtnOccupant(const std::string& key, CageRow** row, ::Character** c, void** lock, unsigned char* fl, int* lv)
+{
+    *row = 0; *c = 0; *lock = 0; *fl = 0; *lv = 0;
+    const std::string id = cagerec::MakeCageRecId(key);
+    if (id.empty()) return -1;
+    std::map<std::string, CageRow>::iterator it = g_cageRows.find(id);
+    if (it == g_cageRows.end()) return 0;
+    *row = &it->second;
+    ::Character* ch = (it->second.uid != 0) ? FindSpawned(it->second.uid) : 0;
+    if (ch == 0 || !PlausibleObject(ch)) return 0;
+    std::string k, o;
+    const int r = RestraintRead(ch, cooprison::kPrisonCageLock, &k, &o, lock, fl, lv);
+    if (r < 0) { *lock = 0; return -1; }
+    if (r == 0 || k != key || *lock == 0) { *lock = 0; return 0; }
+    *c = ch;
+    return 1;
+}
+// the facts of cage `key` now (cagebtn::Facts); mateAtSelect: the teammate test made when the cage was selected, kept only while
+// nobody is inside (with someone inside, the cage itself is asked again, through the occupant's own cage)
+void CageBtnFactsOf(const std::string& key, int mateAtSelect, cagebtn::Facts* f, ::Character** cOut, void** lockOut, unsigned char* flOut, int* lvOut)
+{
+    *f = cagebtn::Facts();
+    f->loading = EngineWritesBlocked() ? 1 : 0;
+    f->online = StoreLiveReady() ? 1 : 0;
+    f->mate = mateAtSelect;
+    CageRow* w = 0; ::Character* c = 0; void* lock = 0; unsigned char fl = 0; int lv = 0;
+    const int occ = CageBtnOccupant(key, &w, &c, &lock, &fl, &lv);
+    const std::string id = cagerec::MakeCageRecId(key);
+    if (!id.empty()) f->hold = CageHoldOf(id);
+    if (w != 0 && w->st.blocked != 0 && f->hold == 1) f->hold = -1;   // the world server said this game is not the writer: as CageRoutePend, nobody until the next area map
+    if (w != 0) f->pend = (w->st.pend != 0) ? 1 : 0;
+    if (occ < 0) f->read = cagebtn::kReadFault;
+    else if (occ == 0) f->read = cagebtn::kReadEmpty;
+    else
+    {
+        void* const cage = PrisonCageOf(c);
+        f->mate = (cage != 0 && PolicyBuildingTeammateSlot(cage) >= 0) ? 1 : 0;   // the cage the occupant sits in, asked now
+        f->read = cagebtn::kReadLock;
+        f->locked = (fl & cooprison::kLockFlagLocked) ? 1 : 0;
+        f->broken = (fl & cooprison::kLockFlagBroken) ? 1 : 0;
+        f->level = lv;
+    }
+    if (cOut != 0) *cOut = c;
+    if (lockOut != 0) *lockOut = lock;
+    if (flOut != 0) *flOut = fl;
+    if (lvOut != 0) *lvOut = lv;
+}
+}   // namespace (gz-cage)
+// gz-cage, MAIN THREAD (policy.cpp's select detour, through cagebutton.cpp): a selected building - its owner's teammate slot (-1 not a
+// current teammate's; PolicyBuildingTeammateSlot), whether its record name says cage (1 / 0, -1 unread), and its position key.
+void CageBtnSelectRead(void* b, int* slot, int* isCage, std::string* key)
+{
+    *slot = -1; *isCage = -1; key->clear();
+    if (b == 0 || !PlausibleObject(b)) return;
+    *slot = PolicyBuildingTeammateSlot(b);
+    if (*slot < 0) return;   // not a teammate's: nothing else is read
+    int cage = 0;
+    if (BoxLockCagePod(b, &cage) == 1) *isCage = (cage != 0) ? 1 : 0;
+    if (*isCage != 1) return;
+    char k[coopstate::kPoseStrMax + 1];
+    if (ObjectPositionKey(b, k, (int)sizeof(k), 0, 3, 1) != 0) *key = k;
+    ++g_cbSelects;
+}
+// gz-cage, MAIN THREAD (cagebutton.cpp): the facts the window shows
+void CageBtnRead(const std::string& key, int mateAtSelect, cagebtn::Facts* f)
+{
+    CageBtnFactsOf(key, mateAtSelect, f, 0, 0, 0, 0);
+}
+// gz-cage, MAIN THREAD (cagebutton.cpp, a press of the window's button): acted on at the next K2 safe point (one press waits at most;
+// a newer press replaces it). wantLocked: what the button said (1 LOCK, 0 UNLOCK).
+void CageBtnPressQueue(const std::string& key, int wantLocked)
+{
+    if (g_cbPressQueued != 0) ++g_cbDropped;
+    g_cbPressKey = key; g_cbPressWant = (wantLocked != 0) ? 1 : 0; g_cbPressQueued = 1;
+    ++g_cbPresses;
+}
+// gz-cage, K2 SAFE POINT (PrisonSafePointDrain, after RestraintSafePointDrain): the waiting press read again and acted on
+void CageBtnSafePointDrain()
+{
+    if (g_cbPressQueued == 0) return;
+    g_cbPressQueued = 0;
+    const std::string key = g_cbPressKey;
+    const std::string id = cagerec::MakeCageRecId(key);
+    cagebtn::Facts f;
+    ::Character* c = 0; void* lock = 0; unsigned char fl = 0; int lv = 0;
+    CageBtnFactsOf(key, 0, &f, &c, &lock, &fl, &lv);   // mate 0 unless the occupant's own cage says teammate: an empty cage is never acted on
+    const cagebtn::Press p = cagebtn::PressDecide(f, g_cbPressWant);
+    const std::string asked = g_cbPressWant != 0 ? "lock" : "unlock";
+    if (p.act == cagebtn::kPrAlready) { ++g_cbAlready; CageLog("button " + id + " key='" + key + "': " + asked + " pressed - the cage already reads so, nothing done"); return; }
+    if (p.act != cagebtn::kPrWrite || c == 0 || lock == 0)
+    {
+        ++g_cbRefused;
+        CageLog("button " + id + " key='" + key + "': " + asked + " pressed - REFUSED (" + cagebtn::StateTag(p.state) + "), nothing set (hold=" + S((long long)f.hold) + " pend=" + S((long long)f.pend) + ")");
+        return;
+    }
+    const unsigned char nf = (p.newLocked != 0) ? (unsigned char)(fl | cooprison::kLockFlagLocked) : (unsigned char)(fl & ~cooprison::kLockFlagLocked);
+    if (LockBitsWritePod(lock, nf, lv) != 1) { ++g_cbWriteFailed; CageLog("button " + id + " key='" + key + "': " + asked + " pressed - the lock could NOT be set (fault), nothing sent"); return; }
+    ++g_cbWritten;
+    CageLog("button " + id + " key='" + key + "': " + asked + " pressed on a teammate's cage - " + LockBitsText(fl, lv) + " -> " + LockBitsText(nf, lv)
+            + " set here, routed now (" + (f.hold == 1 ? "this game holds the area: written as the record" : "another game holds the area: asked of it") + "); the prisoner is not moved");
+    CageChangeAtEvent(key, nf, lv, "a player's cage button on a teammate's cage");
+}
+std::string CageBtnReportToken()
+{
+    return " cageBtn[selects,presses,written,already,refused,writeFailed,replaced]=" + S(g_cbSelects) + "," + S(g_cbPresses) + "," + S(g_cbWritten) + ","
+         + S(g_cbAlready) + "," + S(g_cbRefused) + "," + S(g_cbWriteFailed) + "," + S(g_cbDropped);
 }
 // T-860, MAIN THREAD (items.cpp BoxLockNote): the holder's answer to this game's request or question (cagerec::CageOnAnswer)
 void CageRecAnswerNote(const std::string& key, int kind, unsigned int gen, unsigned int fromPeer)

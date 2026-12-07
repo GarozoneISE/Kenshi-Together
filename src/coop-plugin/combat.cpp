@@ -49,6 +49,7 @@
 #include "../common/fightready.h"   /* T-890: the getting-ready pause from a blow's real result */
 #include "../common/hitwire.h"   /* fight parity: the decided blow on HIT, the attack move on SWING */
 #include "../common/blockpick.h"   /* T-1101 step 5: MSG_BLOCK_PICK and the arrived block picks */
+#include "../common/animparity.h"   /* animparity 4: the bare-hands probe (an unarmed owner's copy in combat: fists or nothing) */
 #include "../common/fightchoice.h"   /* T-1101 design (c): the owner's fight choices and its copies' decide step */
 #include "../common/statewire.h"   /* fight parity: the stance buttons in STATE latchBits */
 #include "../common/aimstamp.h"   /* T-330: the owner's aim word and the copy's raise / lower step */
@@ -1362,6 +1363,14 @@ int detour_hitByMelee(Character* self, int cutDir, void* damages,
 
 } // namespace
 
+// animparity 1 (see combat.h): a copy whose owner plays dead while the copy stands is knocked down at the K2 safe point, the same
+// knock a hit that knocked its owner down asks (KnockDrain: unconscious byte, then ragdollMode(copy,1,1); a copy already a ragdoll,
+// gone, or waiting for its body is skipped there, counted). MAIN THREAD (ApplyState / ProneParkTick).
+void KnockPushPlayDead(unsigned int uid)
+{
+    KnockPush(uid);
+}
+
 // T-1481 (spawn.h; common/fightdetail.h): the fight detail phase's melee counters, read for the [DETAIL] REPORT line and cleared at a
 // mode switch. MAIN THREAD.
 void FightDetailMeleeRead(fightdetail::Melee* m)
@@ -1922,6 +1931,9 @@ long long g_hdSent = 0, g_hdRecv = 0, g_hdDrew = 0, g_hdPutAway = 0, g_hdNotFoun
 long long g_hdCapped = 0, g_hdSkippedAnimal = 0, g_hdNotSent = 0, g_hdRefused = 0, g_hdNoRender = 0, g_hdEngineRefused = 0;
 long long g_hdFault = 0;
 long long g_hdResent = 0, g_hdRearmed = 0, g_hdTableFull = 0, g_hdForgotten = 0;
+/* animparity 4 (PROBE, log only): safe-point passes in which a copy whose owner's word is bare hands sat in combat mode holding
+   nothing / its fists / an item; frames in which one of this game's own characters sat in combat mode with nothing / fists / an item */
+long long g_hdProbeCopy[3] = { 0, 0, 0 }, g_hdProbeOwn[3] = { 0, 0, 0 };
 struct ShotFire { shotgate::Fired f; unsigned int at; };
 std::vector<ShotFire> g_shotFireQ;      /* net pump -> K2 safe point, both MAIN THREAD */
 const size_t kShotFireMax = 64;
@@ -2833,6 +2845,22 @@ struct ShotWatch { unsigned int victim; unsigned int shooter; DWORD due; int sta
 const int kShotWatchMax = 4;
 ShotWatch g_shotWatch[kShotWatchMax];   /* zero-initialised: stage 0 = free */
 } // namespace (P104)
+
+/* animparity 3 (see combat.h): character c's combat-mode byte, CombatClass +0x130 (_isInCombatMode 0x4400B0 reads it), the
+   CombatClass reached as the Character_getCombat row does (+0x648 -> +8). 1 on, 0 off, -1 unread. SEH read, no C++ object. Any thread. */
+int CombatModeOnPod(const void* c)
+{
+    __try
+    {
+        if (!RsPlaus(c)) return -1;
+        const char* body = *(const char* const*)((const char*)c + kRsCharBody);
+        if (!RsPlaus(body)) return -1;
+        const char* cc = *(const char* const*)(body + kRsBodyCombat);
+        if (!RsPlaus(cc)) return -1;
+        return (*(const unsigned char*)(cc + kRsCombatFlag130) != 0) ? 1 : 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
 
 std::string RangedTestGive(unsigned int uid, const std::string& sid, int count);   /* items.cpp - P104 */
 std::string RangedTestGiveAmmo(unsigned int uid, const std::string& sid, int rounds);   /* items.cpp - P104f1 */
@@ -10460,6 +10488,21 @@ static void HandApplyDrain()
         const void* hand = WeaponInHandsOf(c, &off);
         if (hand == kWeaponUnreadable) continue;
         if (off == 0x708) { ++g_hdSkippedAnimal; g_hdWant.erase(uid); continue; }   /* an animal's natural weapons are its own */
+        if (w.h.has == 0)
+        {   /* animparity 4 (PROBE, log only): an unarmed owner's copy in combat mode - does it hold its fists, or nothing at all? */
+            const int hk = animparity::HandsKind(1, hand, HdFistsPod(c));
+            if (hk >= 0 && CombatModeOnPod(c) == 1)
+            {
+                ++g_hdProbeCopy[hk];
+                if (animparity::BareInFight(w.h.has, 1, hk))
+                {
+                    static swlogbudget::Gate s_qHandProbe;   /* each copy's probe lines: about 5 a minute */
+                    SW_RATELOG(s_qHandProbe, "[HAND] probe copy", (unsigned long long)uid, SW_UIDKEY, "[HAND] probe copy uid=" + N3(uid)
+                               + " owner's hands bare, copy in combat mode holding NOTHING (not even its fists) - probeCopy[nothing,fists,item]="
+                               + N3(g_hdProbeCopy[0]) + "," + N3(g_hdProbeCopy[1]) + "," + N3(g_hdProbeCopy[2]));
+                }
+            }
+        }
         if (hand != 0 && hand == HdFistsPod(c)) hand = 0;
         void* item = 0;
         const int found = w.h.has ? HandFindItem(c, w.h.section, w.h.x, w.h.y, w.h.sid, &item) : 0;
@@ -10593,6 +10636,26 @@ static void HandSample(int i, unsigned int uid, const void* c)
     const bool fresh = (g_hdSeenUid[i] != uid);
     if (fresh) { g_hdSeenUid[i] = uid; g_hdSeen[i] = 0; handwire::Clear(&g_hdSeenWord[i]); g_hdSendFailed[i] = 0; }
     if (off == 0x708) { if (fresh) ++g_hdSkippedAnimal; return; }   /* an animal's natural weapons: not sent */
+    {   /* animparity 4 (PROBE, log only): one of our own player characters in combat mode - nothing, its fists or an item in its hands;
+           one line each time a slot's answer changes (about 5 a minute per character at most) */
+        static int s_probeLast[kMaxCombatWatch];   /* 0 = not in combat / not asked, else 1 + HandsKind */
+        if (fresh) s_probeLast[i] = 0;
+        int now = 0;
+        if (IsUidPlayerCharAnyThread(uid) == 1 && CombatModeOnPod(c) == 1)
+        {
+            const int hk = animparity::HandsKind(1, hand, HdFistsPod(c));
+            if (hk >= 0) { ++g_hdProbeOwn[hk]; now = 1 + hk; }
+        }
+        if (now != s_probeLast[i] && now != 0)
+        {
+            static const char* const kHk[3] = { "NOTHING", "its fists", "an item" };
+            static swlogbudget::Gate s_qHandProbeOwn;
+            SW_RATELOG(s_qHandProbeOwn, "[HAND] probe own", (unsigned long long)uid, SW_UIDKEY, "[HAND] probe own uid=" + N3(uid)
+                       + " in combat mode holding " + kHk[now - 1] + " - probeOwn[nothing,fists,item]=" + N3(g_hdProbeOwn[0]) + ","
+                       + N3(g_hdProbeOwn[1]) + "," + N3(g_hdProbeOwn[2]));
+        }
+        s_probeLast[i] = now;
+    }
     if (hand != 0 && hand == HdFistsPod(c)) hand = 0;
     const bool recheck = hand != 0 && ((g_cmPulseTick + (long long)i) % kHdSlotRecheck) == 0;
     if (hand == g_hdSeen[i] && !g_hdSendFailed[i] && !recheck) return;

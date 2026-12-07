@@ -108,6 +108,7 @@
 #include "net/session.h"          /* PlayerSlotOfKey: the requester's slot from the key its request arrived with */
 #include "../common/slotwire.h"   /* stand1: coop-p<n> ids */
 #include "team.h"                  /* T-546 step 4: the team index - a teammate's building opens to this player */
+#include "cagebutton.h"            /* gz-cage: CageBtnOnSelect - a teammate's cage opens the mod's CAGE window */
 #include "zones.h"                 /* NearestBuildingWhere: the `team access` lever's building */
 #include "../common/teameffect.h"  /* T-546 step 4: MemberOpens */
 #include "../common/crimewire.h"   /* T-546 step 4b: SightStubBuild - the same cell stub crime.cpp's sight1 patch uses */
@@ -3580,6 +3581,12 @@ int PolicyTeammateSlot(void* faction)
     const int s = StandInSlotAnyPod(faction);
     return (me >= 0 && s >= 0 && s != me && coop::TeamSameAnyThread(me, s)) ? s : -1;
 }
+/* gz-cage: the CURRENT teammate who owns building b (its owner faction as the select virtual reads it, vtable +0x58 - the faction
+   TeamLeftOpen tests), -1 for any other building or an unread one. ANY THREAD. */
+int PolicyBuildingTeammateSlot(void* b)
+{
+    return PolicyTeammateSlot(FactionOfBuildingPod(b));
+}
 int PolicyTeammateSlotIsMate(int slot)
 {
     if (slot < 0 || !MineInTeam()) return 0;
@@ -4735,6 +4742,7 @@ void detour_BuildingOnSelect(void* b)
 {
     orig_BuildingOnSelect(b);
     if (g_base == 0 || kNodeWindowRva == 0 || kNodeGuiRva == 0 || !Plaus(b)) return;
+    coop::CageBtnOnSelect(b);   /* gz-cage: a teammate's cage opens the mod's CAGE window (LOCK / UNLOCK on the cage record's road); any other building closes it */
     const int node = coop::WorldNodeLiveAnyThread(b);
     if (node != 1) { const int mate = TeamLeftOpen(b); LeftSelectLog(b, node, mate); return; }   /* T-1250: a teammate's building; every other building: the engine's select alone */
     LeftSelectLog(b, node, -1);   /* T-1488 (log only): a world node - the teammate test is not made on this road */
