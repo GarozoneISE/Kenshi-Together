@@ -5388,6 +5388,16 @@ void t_t1079_applies()
     if (ChangeIsTheClicks(1, 0) != 0) Fail("T-1079: another item's change in the window is not the click's - left as it was");
     if (ChangeIsTheClicks(1, 1) != 1 || ChangeIsTheClicks(0, 0) != 1) Fail("T-1079: the clicked item's change (or one not read) belongs to the click");
 }
+void t_gz_aggro_warn()
+{
+    using namespace meleewire;
+    if (!AggroWarn(true, true, 1, 0)) Fail("gz-aggro: an NPC copy turned on our player character - its AI is warned");
+    if (AggroWarn(false, true, 1, 0)) Fail("gz-aggro: combat OFF - no warning");
+    if (AggroWarn(true, false, 1, 0)) Fail("gz-aggro: the target is not ours - not ours to warn");
+    if (AggroWarn(true, true, 0, 0)) Fail("gz-aggro: our NPC targeted - the engine's own fight, unchanged");
+    if (AggroWarn(true, true, 1, 1)) Fail("gz-aggro: a player's copy - its owner decides every blow, no warning");
+    if (AggroWarn(true, true, 1, -1) || AggroWarn(true, true, -1, 0)) Fail("gz-aggro: a class not known - no warning");
+}
 void t_gz_pack_click_refuse()
 {
     using namespace rcgive;

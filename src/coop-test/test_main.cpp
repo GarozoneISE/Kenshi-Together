@@ -54459,6 +54459,7 @@ const TestRow kTests[] =
     { "t1079_units_moved",                                            t_t1079_units_moved },
     { "t1079_applies",                                                t_t1079_applies },
     { "gz_pack_click_refuse",                                         t_gz_pack_click_refuse },
+    { "gz_aggro_warn",                                                t_gz_aggro_warn },
     { "t1079_give_whole_stack",                                       t_t1079_give_whole_stack },
     { "t1079_give_part_stack",                                        t_t1079_give_part_stack },
     { "t1079_give_onto_stack",                                        t_t1079_give_onto_stack },

@@ -1147,6 +1147,7 @@ void t_t1184_edge_place_road();
 void t_t1079_units_moved();
 void t_t1079_applies();
 void t_gz_pack_click_refuse();
+void t_gz_aggro_warn();
 void t_t1079_give_whole_stack();
 void t_t1079_give_part_stack();
 void t_t1079_give_onto_stack();

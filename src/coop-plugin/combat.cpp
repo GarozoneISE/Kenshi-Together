@@ -3691,8 +3691,54 @@ static void CopyReadySafePoint()
     }
 }
 
+/* gz-aggro (meleewire::AggroWarn): an NPC copy's owner turned it on one of our player characters - the character's AI is told it is
+   under attack at the safe point (worker paused), with the copy as the attacker, exactly as the engine's melee hit tells it. Queued on
+   the MAIN THREAD by ApplyRemoteCombatMode; one row per (victim, attacker), the newest kept. */
+struct AggroWarnRow { unsigned int victim; unsigned int attacker; };
+const int kAggroWarnCap = 16;
+AggroWarnRow g_aggroWarn[kAggroWarnCap];
+int g_aggroWarnN = 0;
+long long g_aggroWarnQueued = 0, g_aggroWarnRan = 0, g_aggroWarnGateShut = 0, g_aggroWarnNoAi = 0, g_aggroWarnFault = 0,
+          g_aggroWarnGone = 0, g_aggroWarnFull = 0, g_aggroWarnLines = 0;
+void AggroWarnQueue(unsigned int victim, unsigned int attacker)
+{
+    for (int i = 0; i < g_aggroWarnN; ++i)
+        if (g_aggroWarn[i].victim == victim && g_aggroWarn[i].attacker == attacker) return;
+    if (g_aggroWarnN >= kAggroWarnCap) { ++g_aggroWarnFull; return; }
+    g_aggroWarn[g_aggroWarnN].victim = victim;
+    g_aggroWarn[g_aggroWarnN].attacker = attacker;
+    ++g_aggroWarnN;
+    ++g_aggroWarnQueued;
+}
+void AggroWarnDrain(bool blocked)
+{
+    if (g_aggroWarnN == 0) return;
+    const int n = g_aggroWarnN;
+    g_aggroWarnN = 0;
+    if (blocked || kMeleeUnderAttack == 0) return;
+    for (int i = 0; i < n; ++i)
+    {
+        const AggroWarnRow r = g_aggroWarn[i];
+        ::Character* v = net::IsUidMine(r.victim) ? FindSpawned(r.victim) : 0;
+        ::Character* a = (!net::IsUidMine(r.attacker)) ? FindSpawned(r.attacker) : 0;
+        if (v == 0 || a == 0) { ++g_aggroWarnGone; continue; }
+        int flag130 = -1, type = -1;
+        if (P311ReadGate(v, a, &flag130, &type) != 1 || flag130 != 0 || type != 1) { ++g_aggroWarnGateShut; continue; }
+        const int ua = MeleeCallUnderAttack((MeleeUnderAttackFn)coop::AddrAbs(kMeleeUnderAttack), v, a);
+        if (ua == 1) ++g_aggroWarnRan; else if (ua == -1) ++g_aggroWarnNoAi; else ++g_aggroWarnFault;
+        if (g_aggroWarnLines < 20)
+        {
+            ++g_aggroWarnLines;
+            DebugLog("[MELEE] gz-aggro: copy uid=" + N3(r.attacker) + " turned on our uid=" + N3(r.victim) + " - its AI told it is under attack ("
+                     + (ua == 1 ? std::string("ran") : (ua == -1 ? std::string("no AI") : std::string("fault caught"))) + "; ran " + N3(g_aggroWarnRan)
+                     + " gateShut " + N3(g_aggroWarnGateShut) + " gone " + N3(g_aggroWarnGone) + ")");
+        }
+    }
+}
+
 void MeleeSafePointDrain()
 {
+    AggroWarnDrain(EngineWritesBlocked());   /* gz-aggro: before the decided blows, worker paused */
     FightReadySafePoint();   /* T-890: the owner's getting-ready timer from its blows' real results, worker paused */
     CopyReadySafePoint();    /* T-890: a copy's pause after a swing that got no result on its owner's game */
     if (g_meleeInQ.empty()) return;
@@ -11621,6 +11667,9 @@ void ApplyRemoteCombatMode(unsigned int uid, bool on, unsigned int targetUid)
         // per-process, so the authority's would name a different object on this machine.
         const hand& h = target->getHandle();
         cc->enterCombat(h, 0, true);
+        /* gz-aggro: the owner turned this NPC copy on one of our player characters - that character's AI is warned at the safe point */
+        if (meleewire::AggroWarn(on, net::IsUidMine(targetUid), IsUidPlayerCharAnyThread(targetUid), IsUidPlayerCharAnyThread(uid)))
+            AggroWarnQueue(targetUid, uid);
 
         // F239 - AND GIVE IT THE ORDER. T072 measured what was missing and it is one line of
         // the digest: with `mode=1` on both sides, the authority reads

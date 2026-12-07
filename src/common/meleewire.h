@@ -140,4 +140,16 @@ inline bool MeleeKeptUnclassified(bool attackerMine, int attackerPlayer, bool vi
     return attackerPlayer == -1 || victimPlayer == -1;
 }
 
+/* gz-aggro (Kenshi Together, 2026-12-07): A COPY OF ANOTHER GAME'S NPC TURNED ON ONE OF OUR PLAYER CHARACTERS.
+   Its owner's COMBATMODE names our character as the target; here the copy's swings may be declined (the swing gate / the engine), so
+   no hit lands and our character's AI is never told it is attacked - it stood idle while it was being fought on the owner's game.
+   The engine's own melee hit tells the victim's AI (AI::underMeleeAttack) between the wound and the flinch; the same call is made
+   at the safe point when such an order arrives, so the character answers as its own stance allows (the engine's rules decide).
+   on: the order is combat ON; targetMine: the target uid is this game's; targetPlayer / attackerPlayer: IsUidPlayerChar (1 yes,
+   0 no, -1 not known). 1 = queue the warning. Never for a player's copy (its owner decides every blow) or an unknown class. */
+inline bool AggroWarn(bool on, bool targetMine, int targetPlayer, int attackerPlayer)
+{
+    return on && targetMine && targetPlayer == 1 && attackerPlayer == 0;
+}
+
 }   /* namespace meleewire */
