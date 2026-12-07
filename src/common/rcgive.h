@@ -51,14 +51,40 @@ inline int PackClickRefuse(int srcPack, int dstPack, int srcForeign, int dstFore
    srcTakeable: the source is a box whose verdict is "held by another game" (not a shop's stock) or a character with a uid that is not
    ours - the containers the take road can name; carrierMine: the pack sits at the top level of one of THIS game's own characters (found
    by a pointer compare, never guessed). kPackNone: not a pack click another game is on - as before; kPackRefuse: refused before the
-   engine moves anything (a give out of a pack, a pack whose wearer is not established as ours, a pack inside a pack, a pack on the
-   ground or in a box, a source the road cannot name); kPackTake: recorded as a take into that pack. */
-const int kPackNone = 0, kPackRefuse = 1, kPackTake = 2;
-inline int PackClickRoad(int srcPack, int dstPack, int srcForeign, int dstForeign, int srcTakeable, int carrierMine)
+   engine moves anything (a pack whose wearer is not established as ours, a pack inside a pack, a pack on the
+   ground or in a box, a source the road cannot name); kPackTake: recorded as a take into that pack.
+   gz-pack-give (2026-12-07): THE REVERSE IS RECORDED TOO - A GIVE out of a pack worn by one of this game's own characters INTO a
+   container another game writes. Recorded exactly as a give from that character (the same row, drain and request - nothing new on the
+   wire) with that pack as the source: the pack's own op 1 of the clicked object is the source's change, their container's gains are
+   the pieces, each is undone here (the units back into the pack, ItHalfResolve through the pack's path) and asked of the writer with
+   the request's own local pack path (ItPending::localBag), so the escrow, a refusal, a lapse and a late answer all resolve through the
+   pack - and fall back to the wearer's own inventory, then its feet, when the pack is gone. otherNamed (was srcTakeable): the window
+   that is not the pack is a box held by another game (not a shop's stock) or a character with a uid that is not ours; kPackGive:
+   recorded as a give out of that pack. Every other pack click stays refused. */
+const int kPackNone = 0, kPackRefuse = 1, kPackTake = 2, kPackGive = 3;
+inline int PackClickRoad(int srcPack, int dstPack, int srcForeign, int dstForeign, int otherNamed, int carrierMine)
 {
     if (PackClickRefuse(srcPack, dstPack, srcForeign, dstForeign) == 0) return kPackNone;
-    if (srcPack == 0 && dstPack != 0 && srcForeign != 0 && srcTakeable != 0 && carrierMine != 0) return kPackTake;
+    if (otherNamed != 0 && carrierMine != 0)
+    {
+        if (srcPack == 0 && dstPack != 0 && srcForeign != 0) return kPackTake;
+        if (srcPack != 0 && dstPack == 0 && dstForeign != 0) return kPackGive;
+    }
     return kPackRefuse;
+}
+
+/* gz-pack-give: THE BACK ROAD OUT OF THEIR CONTAINER INTO A PACK SOURCE (ItRcMoveBack). Units that go back to our own character
+   (ours: a give) whose source is a pack (srcInPack) never stay in their container for want of the pack: when the pack no longer
+   resolves at its cell (srcResolves 0) the wearer's own inventory stands for it (1 = use it); and when the pack (and its own grid) took
+   nothing (placed 0) the wearer's own inventory is tried before its feet (1 = try it). A take, or a give from the character itself,
+   keeps the road it had (0). */
+inline int BackSourceIsWearer(int ours, int srcInPack, int srcResolves)
+{
+    return (ours != 0 && srcInPack != 0 && srcResolves == 0) ? 1 : 0;
+}
+inline int BackTryWearer(int ours, int srcInPack, int placed)
+{
+    return (ours != 0 && srcInPack != 0 && placed == 0) ? 1 : 0;
 }
 
 /* gz-pack-take: what AddEntry is told about a destination change inside a pack. A row whose destination IS that pack (dstIsPack: the

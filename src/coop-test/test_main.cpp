@@ -54461,6 +54461,8 @@ const TestRow kTests[] =
     { "gz_pack_click_refuse",                                         t_gz_pack_click_refuse },
     { "gz_pack_take_road",                                            t_gz_pack_take_road },
     { "gz_pack_take_one_per_square",                                  t_gz_pack_take_one_per_square },
+    { "gz_pack_give_road",                                            t_gz_pack_give_road },
+    { "gz_pack_give_teeth",                                           t_gz_pack_give_teeth },
     { "gz_aggro_warn",                                                t_gz_aggro_warn },
     { "t1079_give_whole_stack",                                       t_t1079_give_whole_stack },
     { "t1079_give_part_stack",                                        t_t1079_give_part_stack },

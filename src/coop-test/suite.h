@@ -1149,6 +1149,8 @@ void t_t1079_applies();
 void t_gz_pack_click_refuse();
 void t_gz_pack_take_road();
 void t_gz_pack_take_one_per_square();
+void t_gz_pack_give_road();
+void t_gz_pack_give_teeth();
 void t_gz_aggro_warn();
 void t_t1079_give_whole_stack();
 void t_t1079_give_part_stack();

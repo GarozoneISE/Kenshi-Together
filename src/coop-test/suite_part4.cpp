@@ -5411,11 +5411,11 @@ void t_gz_pack_click_refuse()
 void t_gz_pack_take_road()
 {
     using namespace rcgive;
-    /* PackClickRoad(srcPack, dstPack, srcForeign, dstForeign, srcTakeable, carrierMine) */
+    /* PackClickRoad(srcPack, dstPack, srcForeign, dstForeign, otherNamed, carrierMine) */
     if (PackClickRoad(0, 1, 1, 0, 1, 1) != kPackTake) Fail("gz-pack-take: their held box -> a pack our own character wears - recorded as a take");
     if (PackClickRoad(0, 1, 1, 0, 1, 0) != kPackRefuse) Fail("gz-pack-take: the pack's wearer is not established as ours - still refused");
     if (PackClickRoad(0, 1, 1, 0, 0, 1) != kPackRefuse) Fail("gz-pack-take: a source the take road cannot name (unowned box, no uid, a shop) - still refused");
-    if (PackClickRoad(1, 0, 0, 1, 1, 1) != kPackRefuse) Fail("gz-pack-take: our pack -> their box (a give out of a pack) - still refused");
+    if (PackClickRoad(1, 0, 0, 1, 1, 1) != kPackGive) Fail("gz-pack-take: our pack -> their box is the give road now (gz-pack-give), never the take");
     if (PackClickRoad(1, 1, 1, 1, 1, 1) != kPackRefuse) Fail("gz-pack-take: a pack on both sides - never the take road");
     if (PackClickRoad(0, 1, 0, 0, 1, 1) != kPackNone) Fail("gz-pack-take: our own box -> our pack - not this rule, unchanged");
     if (PackClickRoad(0, 0, 1, 0, 1, 1) != kPackNone) Fail("gz-pack-take: their box -> our character - the recorded road, unchanged");
@@ -5424,6 +5424,61 @@ void t_gz_pack_take_road()
     if (EntryInOtherPack(1, 1) != 0) Fail("gz-pack-take: a gain inside the very pack the row names is counted");
     if (EntryInOtherPack(1, 0) != 1) Fail("gz-pack-take: a gain inside a pack on a character row is still refused");
     if (EntryInOtherPack(0, 0) != 0 || EntryInOtherPack(0, 1) != 0) Fail("gz-pack-take: a gain outside any pack - unchanged");
+}
+/* gz-pack-give (2026-12-07): the reverse of the take - a give out of a pack worn by one of our own characters into a container another
+   game writes is recorded (kPackGive); every other pack click stays refused. Then the back road's two pack rules: the wearer's own
+   inventory stands for a pack that no longer resolves, and is tried before the feet. */
+void t_gz_pack_give_road()
+{
+    using namespace rcgive;
+    /* PackClickRoad(srcPack, dstPack, srcForeign, dstForeign, otherNamed, carrierMine) */
+    if (PackClickRoad(1, 0, 0, 1, 1, 1) != kPackGive) Fail("gz-pack-give: our worn pack -> their held box - recorded as a give");
+    if (PackClickRoad(1, 0, 0, 1, 1, 0) != kPackRefuse) Fail("gz-pack-give: the pack's wearer not established as ours (pack in a pack, on the ground, in a box) - refused");
+    if (PackClickRoad(1, 0, 0, 1, 0, 1) != kPackRefuse) Fail("gz-pack-give: a container the road cannot name (a shop, no answer, no holder, no uid) - refused");
+    if (PackClickRoad(1, 1, 0, 1, 1, 1) != kPackRefuse) Fail("gz-pack-give: a pack on both sides - refused");
+    if (PackClickRoad(1, 0, 0, 0, 1, 1) != kPackNone) Fail("gz-pack-give: our pack -> our own character or box - unchanged");
+    if (PackClickRoad(0, 0, 0, 1, 1, 1) != kPackNone) Fail("gz-pack-give: our character -> their box - the recorded road, unchanged");
+    if (PackClickRoad(0, 1, 1, 0, 1, 1) != kPackTake) Fail("gz-pack-give: the take into our pack - unchanged");
+    /* BackSourceIsWearer(ours, srcInPack, srcResolves) */
+    if (BackSourceIsWearer(1, 1, 0) != 1) Fail("gz-pack-give: the pack is gone from its cell - the wearer's own inventory takes the units back");
+    if (BackSourceIsWearer(1, 1, 1) != 0) Fail("gz-pack-give: the pack resolves - the units go back into it");
+    if (BackSourceIsWearer(1, 0, 0) != 0) Fail("gz-pack-give: a give from the character itself - its old road (backFailed) unchanged");
+    if (BackSourceIsWearer(0, 1, 0) != 0 || BackSourceIsWearer(0, 0, 0) != 0) Fail("gz-pack-give: a take never goes to a wearer");
+    /* BackTryWearer(ours, srcInPack, placed) */
+    if (BackTryWearer(1, 1, 0) != 1) Fail("gz-pack-give: the pack is full - the wearer's own grid before its feet");
+    if (BackTryWearer(1, 1, 1) != 0) Fail("gz-pack-give: placed in the pack - nothing more");
+    if (BackTryWearer(1, 0, 0) != 0 || BackTryWearer(0, 1, 0) != 0) Fail("gz-pack-give: not a pack give - its old road");
+}
+/* gz-pack-give: the reported case - 5 teeth shift-clicked out of our pack onto the stack of teeth in our friend's chest: four copies off
+   our stack (it stays) then the last unit as the object itself, every unit added onto their stack (op 2 rises, the added objects
+   destroyed). One piece gained 5: paired; our stack is gone and their stack held units before, so only our 5 come back into the pack
+   (the merged give's put-back rebuilds their stack) and the writer is asked for 5. Stopped after 2 units: the stack stays, the units go
+   back onto it before the ask. A box that took fewer units than were lost never pairs: the back road. */
+static int GzPackGiveMoveAll(void*, int, int want) { return want; }   /* every unit asked of a piece is taken out of it */
+void t_gz_pack_give_teeth()
+{
+    using namespace rcgive;
+    int units = 0;
+    for (int c = 0; c < 4; ++c) units += UnitsMoved(5 - c, 1, 4 - c);
+    units += UnitsMoved(1, 0, -1);
+    if (units != 5) Fail("gz-pack-give: the five calls of a shift-click lost 5 units");
+    Piece pc[8];
+    int n = 0;
+    for (int i = 0; i < 5; ++i)
+        if (AddEntry(pc, &n, 8, 0xD1ULL, 2, 21 + i, 20 + i, EntryInOtherPack(0, 0)) != 1) Fail("gz-pack-give: each rise on their stack is counted");
+    if (n != 1 || pc[0].gain != 5) Fail("gz-pack-give: one object in their chest gained 5");
+    const int same[1] = { 1 };
+    if (Decide(units, 5, 0, pc, n, same) != kPair) Fail("gz-pack-give: 5 lost, 5 gained - paired (the chest's writer is asked)");
+    if (PieceRoad(1, 1, 25, 5) != kPrMergedGive) Fail("gz-pack-give: our stack gone onto their stack of 20 - only our 5 come back, their stack rebuilt");
+    if (PublishOriginalRemoval(1, 1, 0) != 0) Fail("gz-pack-give: paired and asked - the original's removal is not published twice");
+    if (PublishOriginalRemoval(1, 1, 1) != 1) Fail("gz-pack-give: back road after the last unit left - the original's removal goes out once");
+    if (PieceRoad(1, 0, 22, 2) != kPrSplit) Fail("gz-pack-give: stopped after 2 - the units go back onto our stack in the pack before the ask");
+    Piece pf[8];
+    int m = 0;
+    for (int i = 0; i < 3; ++i) AddEntry(pf, &m, 8, 0xD2ULL, 2, 21 + i, 20 + i, 0);
+    if (Decide(5, 3, 0, pf, m, same) != kBack) Fail("gz-pack-give: their chest took 3 of the 5 - back to the pack, never half-asked");
+    const int gain[1] = { 3 }, ok[1] = { 1 };
+    if (BackRun(5, gain, ok, 1, GzPackGiveMoveAll, 0) != 2) Fail("gz-pack-give: the back road returns the 3 found, 2 reported left (never made twice)");
 }
 /* gz-pack-take: the reported case - a stack of 4 shift-clicked into a one-unit-per-square pack: four calls, three copies and the
    object itself, each on its own square of the pack. Every unit is a piece of the row, they sum to the units lost: paired, each
