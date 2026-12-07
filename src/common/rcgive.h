@@ -31,6 +31,18 @@ inline int UnitsMoved(int qtyBefore, int stillThere, int qtyAfter)
 /* Is the click this road's at all? ourMine: the character on our side is this game's; theirMine / theirNamed: the other container is
    written by this game / can be named (a box with a key, a character with a uid); shop: the other container is a shop's stock - shop
    trades keep their own road (the trade intercept), exactly as before. */
+/* gz-pack (Kenshi Together, 2026-12-07): A RIGHT-CLICK BETWEEN A PACK'S OWN WINDOW AND A CONTAINER ANOTHER GAME WRITES IS REFUSED.
+   The record below names a character or a box only; a pack window (a worn backpack opened on its own) is neither, so such a click was
+   never recorded and the engine's move stood here alone: units copied off the other game's stack with the raw count write (nothing
+   rings) landed in our pack, the writer's next box record put them back - a duplicate (a stack of 4 into a one-per-square backpack:
+   1 asked, 3 made twice). The reverse (our pack -> their box) lost the units: their stack's rise was a lone change, dropped.
+   srcPack / dstPack: that window is a pack; srcForeign / dstForeign: that window is a box or a character this game does not write
+   (a box whose verdict is not "this game's", a character whose uid is not ours). 1 = refuse before the engine moves anything. */
+inline int PackClickRefuse(int srcPack, int dstPack, int srcForeign, int dstForeign)
+{
+    return ((srcPack != 0 && dstForeign != 0) || (dstPack != 0 && srcForeign != 0)) ? 1 : 0;
+}
+
 inline int Applies(int ourMine, int theirMine, int theirNamed, int shop)
 {
     return (ourMine != 0 && theirMine == 0 && theirNamed != 0 && shop == 0) ? 1 : 0;

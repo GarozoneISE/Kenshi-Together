@@ -331,6 +331,9 @@ int BoxPutRefusedCantMake(const char* key, const char* road, int player);
 /* the same for the box a window shows (gui) or a world object is (obj); 0 = not such a box, or off the main thread */
 int BoxPutRefusedGui(void* gui, const char* road);
 int BoxPutRefusedObj(void* obj, const char* road, int player);
+/* gz-pack (rcgive::PackClickRefuse): MAIN THREAD. 1 = a right-click between a pack's own window and a box or character another game
+   writes is refused before the engine moves anything (told once in a while in grey chat); 0 = the click goes on as before */
+int ItRcPackRefused(void* gui, void* sendingTo);
 /* MAIN THREAD: a write of box record `id`: the kept record's rows this game cannot make appended unchanged; returns how many */
 size_t BoxAsideAppend(const std::string& id, std::vector<cooppar::ParityItem>* items);
 std::string BoxRecIdForKey(const std::string& key, void* b);
@@ -4809,6 +4812,11 @@ int* detour_rclickTrade(void* gui, int* ret, const void* sectionStr, int x, int 
     if (ShopInterceptRClick(gui, ret, sectionStr, x, y, sendingTo, first, &shadow) != 0) return ret;
     if (BoxPutRefusedGui(sendingTo, "rightClick") != 0)
     {   /* into a box whose world copy holds items this game cannot make: refused before the engine moves anything */
+        if (ret != 0) ret[0] = kRcRefusedResult;
+        return ret;
+    }
+    if (ItRcPackRefused(gui, sendingTo) != 0)
+    {   /* gz-pack: a pack window on one side, a container another game writes on the other - the move could not be paired */
         if (ret != 0) ret[0] = kRcRefusedResult;
         return ret;
     }
@@ -65150,6 +65158,45 @@ int BoxPutRefusedObj(void* obj, const char* road, int player)
     ItEntry e; ItClear(&e);
     if (ItAddressee(inv, &e) == 0 || e.kind != kKindBox) return 0;
     return BoxPutRefusedCantMake(e.boxKey, road, player);
+}
+long long g_rcPackRefused = 0;
+unsigned int g_rcPackSaidAt = 0;
+/* one window's side for the pack rule: *pack 1 = a pack's own window; *foreign 1 = a box or a character this game does not write */
+static void ItRcPackSide(void* gui, int* pack, int* foreign)
+{
+    *pack = 0; *foreign = 0;
+    void* inv = 0;
+    if (!ItPlaus(gui) || ItGuiInventoryCall(gui, &inv) == 0 || !ItPlaus(inv)) return;
+    ItEntry e; ItClear(&e);
+    if (ItAddressee(inv, &e) == 0) return;
+    if (e.kind == kKindBag) { *pack = 1; return; }
+    if (e.kind == kKindBox) { *foreign = (ItBoxVerdict(e) != kBoxMine) ? 1 : 0; return; }
+    if (e.kind == kKindChar)
+    {
+        const unsigned int u = ItRcUidOf(e);
+        *foreign = (u != 0 && net::IsUidMine(u)) ? 0 : 1;
+    }
+}
+int ItRcPackRefused(void* gui, void* sendingTo)
+{
+    if (g_base == 0 || ItOnMainThread() == 0 || ItApplying()) return 0;
+    int sp = 0, sf = 0, dp = 0, df = 0;
+    ItRcPackSide(gui, &sp, &sf);
+    if (sp == 0 && sf == 0) return 0;
+    ItRcPackSide(sendingTo, &dp, &df);
+    if (rcgive::PackClickRefuse(sp, dp, sf, df) == 0) return 0;
+    ++g_rcPackRefused;
+    const unsigned int now = ::GetTickCount();
+    if (g_rcPackSaidAt == 0 || (unsigned int)(now - g_rcPackSaidAt) >= 10000u)
+    {
+        g_rcPackSaidAt = now;
+        ChatNoticeLine(-1, std::string(), "Right-click between a backpack window and another player's container is not supported yet:"
+                       " right-click it into the character's own inventory first.");
+        DebugLog("[ITEMS] gz-pack: right-click between a pack window and a container another game writes REFUSED (srcPack=" + N((long long)sp)
+                 + " dstPack=" + N((long long)dp) + " srcForeign=" + N((long long)sf) + " dstForeign=" + N((long long)df)
+                 + ") - nothing moved (rcPackRefused=" + N(g_rcPackRefused) + ")");
+    }
+    return 1;
 }
 #ifdef SW_DEV_BUILD
 /* T-801 boxtest fillshop, T2773 fold (TEST-ONLY): THE LARGEST LIMIT any section of a piece gives the record (ShopStackMax per section,

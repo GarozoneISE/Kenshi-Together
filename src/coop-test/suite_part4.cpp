@@ -5388,6 +5388,16 @@ void t_t1079_applies()
     if (ChangeIsTheClicks(1, 0) != 0) Fail("T-1079: another item's change in the window is not the click's - left as it was");
     if (ChangeIsTheClicks(1, 1) != 1 || ChangeIsTheClicks(0, 0) != 1) Fail("T-1079: the clicked item's change (or one not read) belongs to the click");
 }
+void t_gz_pack_click_refuse()
+{
+    using namespace rcgive;
+    if (PackClickRefuse(0, 1, 1, 0) != 1) Fail("gz-pack: their box -> our pack window - refused (it made units twice)");
+    if (PackClickRefuse(1, 0, 0, 1) != 1) Fail("gz-pack: our pack window -> their box - refused (it lost the units)");
+    if (PackClickRefuse(0, 1, 0, 0) != 0) Fail("gz-pack: our own box -> our pack window - unchanged");
+    if (PackClickRefuse(1, 0, 0, 0) != 0) Fail("gz-pack: our pack window -> our character - unchanged");
+    if (PackClickRefuse(0, 0, 1, 0) != 0) Fail("gz-pack: their box -> our character - the recorded road, unchanged");
+    if (PackClickRefuse(1, 1, 0, 0) != 0) Fail("gz-pack: pack window to pack window - unchanged");
+}
 void t_t1079_give_whole_stack()
 {
     using namespace rcgive;

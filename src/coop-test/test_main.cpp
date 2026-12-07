@@ -54458,6 +54458,7 @@ const TestRow kTests[] =
     { "t1184_edge_place_road",                                       t_t1184_edge_place_road },
     { "t1079_units_moved",                                            t_t1079_units_moved },
     { "t1079_applies",                                                t_t1079_applies },
+    { "gz_pack_click_refuse",                                         t_gz_pack_click_refuse },
     { "t1079_give_whole_stack",                                       t_t1079_give_whole_stack },
     { "t1079_give_part_stack",                                        t_t1079_give_part_stack },
     { "t1079_give_onto_stack",                                        t_t1079_give_onto_stack },
