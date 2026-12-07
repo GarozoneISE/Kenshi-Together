@@ -5398,6 +5398,48 @@ void t_gz_aggro_warn()
     if (AggroWarn(true, true, 1, 1)) Fail("gz-aggro: a player's copy - its owner decides every blow, no warning");
     if (AggroWarn(true, true, 1, -1) || AggroWarn(true, true, -1, 0)) Fail("gz-aggro: a class not known - no warning");
 }
+/* gz-onebody (2026-12-07): one person loads once. After a reload a caged prisoner stood twice in the cage: the load had moved them
+   from squad 247 into a new squad 262 (a fresh uid), 247's copy went away empty, and the kept-records sweep built 247 again from its
+   record, which still listed the prisoner (uid 11993, same handle). A record is now not built or woken while a person it lists
+   has a live body here in another squad; nothing is killed or deleted. */
+void t_gz_onebody_person()
+{
+    using namespace onebody;
+    if (PersonHereElsewhere(1, 1, 0) != 1) Fail("gz-onebody: a live body in another squad - the person already stands here");
+    if (PersonHereElsewhere(1, 1, 1) != 0) Fail("gz-onebody: the body is in the record's own squad - the squad's own copy, not a second body");
+    if (PersonHereElsewhere(0, 1, 0) != 0) Fail("gz-onebody: no live body here - not counted");
+    if (PersonHereElsewhere(1, 0, 0) != 0 || PersonHereElsewhere(1, -1, 0) != 0) Fail("gz-onebody: a body whose squad does not read - not counted");
+}
+void t_gz_onebody_verdict()
+{
+    using namespace onebody;
+    if (Verdict(0, 0, 0) != kBuild || Verdict(-1, 3, 3) != kBuild) Fail("gz-onebody: no list or an unreadable one - built as before");
+    if (Verdict(1, 0, 0) != kBuild) Fail("gz-onebody: an empty list - built as before");
+    if (Verdict(1, 4, 0) != kBuild) Fail("gz-onebody: nobody it lists stands here - built as before");
+    if (Verdict(1, 4, 4) != kRefuseAllHere || Verdict(1, 1, 2) != kRefuseAllHere) Fail("gz-onebody: everyone listed stands here - refused, wholly stale");
+    if (Verdict(1, 4, 1) != kRefuseSomeHere) Fail("gz-onebody: one of four stands here - named as some here");
+    if (Refuses(kBuild) != 0 || Refuses(kRefuseAllHere) != 1 || Refuses(kRefuseSomeHere) != 0) Fail("gz-onebody: only a wholly stale record is refused - the others in a partly stale one stay in the world");
+    if (WakeRefuse(1, 0, kRefuseAllHere) != 1) Fail("gz-onebody: a world NPC squad's stale copy - its wake refused");
+    if (WakeRefuse(0, 0, kRefuseAllHere) != 0 || WakeRefuse(-1, 0, kRefuseSomeHere) != 0) Fail("gz-onebody: a player's, a peer's or a stand-in's squad - never refused");
+    if (WakeRefuse(1, 0, kRefuseSomeHere) != 0) Fail("gz-onebody: a partly stale world squad - still woken (its other people are alive nowhere else)");
+    if (WakeRefuse(1, 1, kRefuseAllHere) != 0) Fail("gz-onebody: an area record - never refused");
+    if (WakeRefuse(1, 0, kBuild) != 0) Fail("gz-onebody: the verdict builds - the wake goes on");
+    if (std::string(onebody::VerdictName(kBuild)) != "built") Fail("gz-onebody: VerdictName");
+}
+void t_gz_onebody_cage_reload()
+{
+    using namespace onebody;
+    /* record 247 lists one person (handle 3637451264, uid 11993). The prisoner stands in the cage as uid 13318, registered with the
+       same handle, in squad 262. */
+    const std::string recordWid = "Bandits Affames_247", bodyWid = "Bandits Affames_262";
+    const int here = PersonHereElsewhere(1, 1, bodyWid == recordWid ? 1 : 0);
+    if (here != 1) Fail("gz-onebody: the prisoner in squad 262 stands here elsewhere for record 247");
+    const int v = Verdict(1, 1, here);
+    if (v != kRefuseAllHere) Fail("gz-onebody: record 247 is wholly stale - not built by the sweep");
+    if (WakeRefuse(1, 0, v) != 1) Fail("gz-onebody: a copy of 247 already in the world is not woken");
+    /* the next load, once the prisoner's own squad (262) holds the record: its own copy is not a second body */
+    if (Verdict(1, 1, PersonHereElsewhere(1, 1, 1)) != kBuild) Fail("gz-onebody: squad 262's own record still loads its prisoner");
+}
 void t_gz_pack_click_refuse()
 {
     using namespace rcgive;

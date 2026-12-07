@@ -2081,6 +2081,34 @@ bool UidKeepLoadReRegistered(unsigned int uid)
 {
     return uidkeep::LoadReRegistered(WorldsyncLoadGapClosed() ? 1 : 0, g_ukWait.WaitingFor(uid, ::GetTickCount())) == 1;
 }
+/* ONE PERSON LOADS ONCE (src/common/onebody.h), for store.cpp: the live body this game holds for a person a squad record lists - the
+   body registered live under the listed uid, else a live row whose registration handle has the listed serial (a character's handle
+   type is always RECORD_CHARACTER; the uid table keeps the handle each body was registered with, g_mirror hSerial). 1 = found:
+   *uidOut its uid, *squadRead 1 when its squad's id read (*squadWid that id). 0 = no live body here. Any body the uid table holds counts,
+   a teammate's copy included (a copy stands in its own squad's copy, which carries the same squad id). MAIN THREAD (the uid table and the squad read). */
+int OneBodyHereOf(unsigned int uid, unsigned int serial, unsigned int type, unsigned int* uidOut, int* squadRead, std::string* squadWid)
+{
+    *uidOut = 0; *squadRead = 0; squadWid->clear();
+    ::Character* c = uid != 0 ? FindSpawned(uid) : 0;
+    unsigned int found = c != 0 ? uid : 0u;
+    if (c == 0 && serial != 0 && type == (unsigned int)RECORD_CHARACTER)
+        for (int i = 0; i < kMaxMirror && c == 0; ++i)
+        {
+            const UidMirror& m = g_mirror[i];
+            if (m.obj == 0 || m.uid == 0 || m.dead || m.destroyed || m.hSerial != serial) continue;
+            c = FindSpawned(m.uid);
+            if (c != 0) found = m.uid;
+        }
+    if (c == 0 || !PlausibleObject(c)) return 0;
+    *uidOut = found;
+    SquadView sv;
+    if (ReadSquadOf(c, &sv) == 1 && PlausibleObject(sv.platoon))
+    {
+        *squadWid = StoreWorldIdOf(sv.platoon);
+        *squadRead = squadWid->empty() ? 0 : 1;
+    }
+    return 1;
+}
 /* T-1508 fold (owner 1867: a player's character is never handed to another game): every uid of THIS game's own player faction - noted by
    the player-character table's sweep (PlayerCharTableTick, every 0.5 s) while this game runs the uid and its body is in this game's own
    player faction (IsPlayerFactionPod: not a stand-in faction, not another player's), removed when the sweep sees the body in another

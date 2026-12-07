@@ -12,6 +12,7 @@
 #include "ping.h"       /* T-1393: PingLiveIn, PingWorldTeardown */
 #include "command_channel.h"   /* PathNextToDll: login-passwords.txt beside this DLL */
 #include "../common/uidkeep.h"   /* T-1429 s17: the members' identity numbers in the squad's own record */
+#include "../common/onebody.h"   /* one person loads once: a squad copy is not built or woken while a person its record lists stands here in another squad */
 #include "../common/ownrec.h"
 #include "../common/buildpick.h"   /* T-906: WorldKey - the building-swap pick's world key */
 #include "../common/zonerec.h"   /* T-609 part 2 (H1): a zone record is stamped max(now, last + 1) */
@@ -68,6 +69,7 @@ static long long g_wakeDupKeptGiven = 0, g_wakeDupKeptGivenLines = 0;
 namespace coop { void JobsLeaveSay(const char* where); }   /* T-1429 (owner 1972) LOG ONLY: farm.cpp (farm.h) - the [JOBS] leave lines */
 namespace coop { long long WakeDupKeptGivenCount() { return g_wakeDupKeptGiven; } }   /* handoff.cpp's worldWhole8 REPORT token */
 namespace coop { void* BdNearestRowPod(const float* pos, void* faction, int* faulted); float BdTownDistXZ(void* t, const float* pos); }   /* build.cpp: TownListNearest through its own row (faction 0 = any) and a town's x/z distance - T-1122 redesign (b): the borrower's campaign target */
+namespace coop { int OneBodyHereOf(unsigned int uid, unsigned int serial, unsigned int type, unsigned int* uidOut, int* squadRead, std::string* squadWid); }   /* onebody.h: spawn.cpp - the live body here of a person a squad record lists */
 namespace coop { std::string UidKeepAdoptToken(); }   /* T-1429 s17: spawn.cpp - the adoption's counts (listed uid taken, waits, mints by why) on the REPORT */
 namespace coop { void TalkFreezeWorldTeardown(); }   /* speech.cpp (speech.h): T-978 A - the frozen NPC slot is forgotten at the world teardown */
 namespace coop { bool AdminLogoutHolds(); }   /* admin.cpp (admin.h): owner 1412 b - this player typed /logout in this world; the door answer carries no login proof until it leaves the world */
@@ -8143,6 +8145,31 @@ static int UkListOf(const std::string& wid, const std::vector<uidkeep::Entry>** 
     *out = &k.e;
     return k.read;
 }
+/* ONE PERSON LOADS ONCE (src/common/onebody.h): record `wid`'s uid list read against the live bodies here (spawn.cpp OneBodyHereOf).
+   The verdict (onebody::Verdict); *who names the first person found standing in another squad, for the line. A record with no list
+   is built / woken as before. MAIN THREAD (CreateUnknownSquad and detour_activate's main-thread road). */
+long long g_oneBodyCreateRefused = 0, g_oneBodyWakeRefused = 0, g_oneBodyChecked = 0;
+static int OneBodyJudge(const std::string& wid, std::string* who)
+{
+    who->clear();
+    if (wid.empty() || IsZoneId(wid)) return onebody::kBuild;
+    const std::vector<uidkeep::Entry>* e = 0;
+    const int listRead = UkListOf(wid, &e);
+    if (listRead != 1 || e == 0 || e->empty()) return onebody::kBuild;
+    ++g_oneBodyChecked;
+    int here = 0;
+    for (size_t i = 0; i < e->size(); ++i)
+    {
+        unsigned int bodyUid = 0; int squadRead = 0; std::string squadWid;
+        const int live = coop::OneBodyHereOf((*e)[i].uid, (*e)[i].serial, (*e)[i].type, &bodyUid, &squadRead, &squadWid);
+        if (onebody::PersonHereElsewhere(live, squadRead, (squadRead == 1 && squadWid == wid) ? 1 : 0) == 0) continue;
+        if (here == 0)
+            *who = "listed uid " + N((long long)(*e)[i].uid) + " (handle S=" + N((long long)(*e)[i].serial) + ";T=" + N((long long)(*e)[i].type) + ") is uid "
+                   + N((long long)bodyUid) + " here, in squad '" + squadWid + "'";
+        ++here;
+    }
+    return onebody::Verdict(listRead, (int)e->size(), here);
+}
 static int UkMemberPtrs(void** members, int n, void** out, int cap)   /* POD under SEH, no C++ object in here (C2712) */
 {
     __try { int k = 0; for (; k < n && k < cap; ++k) out[k] = members[k]; return k; }
@@ -15364,7 +15391,8 @@ std::string T300Report()
         + " contextDrop[queuedSleep,queuedWake,removedAsleep,removedAwake,keptLive,cancelled,gaveUp,pending]=" + N(g_ctxDropQueuedSleep) + "," + N(g_ctxDropQueuedWake) + ","
         + N(g_ctxDropRemovedAsleep) + "," + N(g_ctxDropRemovedAwake) + "," + N(g_ctxDropKeptLive) + "," + N(g_ctxDropCancelled) + "," + N(g_ctxDropGaveUp) + "," + N((long long)g_ctxDrops.size())
         + " ctxRecreate[ctxRecreated,ctxRecreateSkipped,noted,notesHeld]=" + N(g_ctxRecreated) + "," + N(g_ctxRecreateSkipped) + "," + N(g_runnerWithdrewNoted) + "," + N((long long)g_runnerWithdrew.size())
-        + " wakeDup[refused,removed,keptLive,gaveUp]=" + N(g_wakeDupRefused) + "," + N(g_wakeDupRemoved) + "," + N(g_wakeDupKeptLive) + "," + N(g_wakeDupGaveUp) + SaveSplitReport() + NpcWriterReport();
+        + " wakeDup[refused,removed,keptLive,gaveUp]=" + N(g_wakeDupRefused) + "," + N(g_wakeDupRemoved) + "," + N(g_wakeDupKeptLive) + "," + N(g_wakeDupGaveUp)
+        + " oneBody[checked,createRefused,wakeRefused]=" + N(g_oneBodyChecked) + "," + N(g_oneBodyCreateRefused) + "," + N(g_oneBodyWakeRefused) + SaveSplitReport() + NpcWriterReport();
 }
 /* ANOTHER platoon of `faction`'s active list (not `self`) known here under `wid` - by its notebook binding or its engine id - that runs
    people this game owns; 0 = none, *mine = that count. The whole list is walked: the first platoon under the id can be an empty copy
@@ -15768,6 +15796,30 @@ void detour_activate(void* platoon)
             WakeDupQueue(platoon, wid);
             WakeDupLine("[STORE] WAKE of '" + wid + "' (" + P(platoon) + ") refused - this game already runs an awake squad under that id (" + P(twin) + ", " + N((long long)twinMine)
                         + " mine): NOT woken; " + (marked != 0 ? "marked read" : "the read mark FAILED") + ", put on ice and destroyed next tick (wakeDup refused=" + N(g_wakeDupRefused) + ")");
+            orig_activate(platoon);
+            return;
+        }
+    }
+    if (g_on && g_dirReady)
+    {
+        /* ONE PERSON LOADS ONCE (onebody.h): a world NPC squad's copy whose record names a person who already stands here in another squad
+           (a copy built before that person moved, or a save's copy of a squad the person left) is not woken - its people would be that
+           person's second body. The duplicate-wake road, as above: its container marked read so no body is built, its people never
+           adopted, the copy put on ice and destroyed next tick (no gone mark - the record is kept). A player's, peer's or stand-in's
+           squad is never refused here (T300WorldFaction), and no living body is touched. */
+        const std::string wid = WorldIdOf(platoon);
+        std::string who;
+        const int worldFac = (!wid.empty() && !IsZoneId(wid) && g_records.count(wid) != 0) ? T300WorldFaction(platoon) : 0;
+        const int ob = worldFac == 1 ? OneBodyJudge(wid, &who) : onebody::kBuild;
+        if (onebody::WakeRefuse(worldFac, IsZoneId(wid) ? 1 : 0, ob) == 1)
+        {
+            ++g_oneBodyWakeRefused; ++g_wakeDupRefused; g_wakeDup.insert(platoon);
+            Pod q; q.unloaded = 0;
+            const int marked = (ReadPod(platoon, &q) && Plaus(q.unloaded) && MarkReadPod(q.unloaded) == 1) ? 1 : 0;
+            WakeDupQueue(platoon, wid);
+            WakeDupLine("[STORE] WAKE of '" + wid + "' (" + P(platoon) + ") refused - ONEBODY: " + onebody::VerdictName(ob) + " (" + who + "): NOT woken; "
+                        + (marked != 0 ? "marked read" : "the read mark FAILED") + ", put on ice and destroyed next tick, the record kept (oneBody[checked,createRefused,wakeRefused]="
+                        + N(g_oneBodyChecked) + "," + N(g_oneBodyCreateRefused) + "," + N(g_oneBodyWakeRefused) + ")");
             orig_activate(platoon);
             return;
         }
@@ -42085,6 +42137,20 @@ static int CreateUnknownSquad(const Record& r, const char* road)
     if (gone != 0) ++g_goneSkippedCreate;   // P4e: a gone group is never brought back from its entry
     else if (deleted != 0) ++g_recvRefusedDeleted;   /* decision 30 */
     if (first != sqwreg::kCreateGoOn) return first;
+    {   /* ONE PERSON LOADS ONCE (onebody.h): a record whose uid list names a person who already stands here in another squad is not built -
+           its copy would be that person's second body (2026-12-07: a prisoner the load moved into a new squad, its old squad's record
+           built again by the sweep beside them). Not tried again in this world (kCreateFailed); the record itself is kept, nothing is removed. */
+        std::string who;
+        const int ob = OneBodyJudge(r.worldId, &who);
+        if (onebody::Refuses(ob) != 0)
+        {
+            ++g_oneBodyCreateRefused;
+            if (const int sw_d = ST_RATE("[STORE] ONEBODY create", r.worldId))
+                StSay(sw_d, "[STORE] ONEBODY worldId=" + r.worldId + " NOT built (" + std::string(road) + "): " + onebody::VerdictName(ob) + " - " + who
+                         + "; the record is kept, its copy is not made in this world (oneBody[checked,createRefused,wakeRefused]=" + N(g_oneBodyChecked) + "," + N(g_oneBodyCreateRefused) + "," + N(g_oneBodyWakeRefused) + ")");
+            return sqwreg::kCreateFailed;
+        }
+    }
     /* P7f (review-p6z C-1), site 1 of 5. `Plaus(ou)` CANNOT FAIL - F034 established the GameWorld is a static
        inside the exe image and is non-null from preload, so it never told the title screen from a live game.
        This is the guard eight other sites in this build already use. */

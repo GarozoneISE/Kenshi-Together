@@ -294,6 +294,7 @@
 #include "thingaccess.h"   /* T-942: own / teammate / friend / stranger (owner 1187 a, 1188, 1189 a) */
 #include "itemnotice.h"    /* T-942 / owner 1191: the item notice's grouping and wording */
 #include "npcsense.h"   /* T-943: the NPC senses' and memory's player tests and the teammate list */
+#include "onebody.h"   /* gz-onebody: a squad record is not built or woken while a person it lists stands here in another squad */
 
 using namespace coopclock;
 
@@ -1152,6 +1153,9 @@ void t_gz_pack_take_one_per_square();
 void t_gz_pack_give_road();
 void t_gz_pack_give_teeth();
 void t_gz_aggro_warn();
+void t_gz_onebody_person();
+void t_gz_onebody_verdict();
+void t_gz_onebody_cage_reload();
 void t_t1079_give_whole_stack();
 void t_t1079_give_part_stack();
 void t_t1079_give_onto_stack();
