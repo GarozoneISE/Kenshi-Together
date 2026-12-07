@@ -43,6 +43,32 @@ inline int PackClickRefuse(int srcPack, int dstPack, int srcForeign, int dstFore
     return ((srcPack != 0 && dstForeign != 0) || (dstPack != 0 && srcForeign != 0)) ? 1 : 0;
 }
 
+/* gz-pack-take (2026-12-07): ONE PACK CLICK IS RECORDED INSTEAD OF REFUSED - A TAKE out of a container another game writes INTO a pack
+   worn by one of this game's own characters. The writer only removes units from its own container; where this game puts them is this
+   game's own business, so the take is recorded exactly as a take onto that character (the same row, the same drain, the same request -
+   nothing new on the wire), with that pack as the destination: the pack's gains are the click's pieces, each is undone here and asked
+   of the writer, and the writer's yes places the units back into that pack (the request's own local pack path, ItResolvePath).
+   srcTakeable: the source is a box whose verdict is "held by another game" (not a shop's stock) or a character with a uid that is not
+   ours - the containers the take road can name; carrierMine: the pack sits at the top level of one of THIS game's own characters (found
+   by a pointer compare, never guessed). kPackNone: not a pack click another game is on - as before; kPackRefuse: refused before the
+   engine moves anything (a give out of a pack, a pack whose wearer is not established as ours, a pack inside a pack, a pack on the
+   ground or in a box, a source the road cannot name); kPackTake: recorded as a take into that pack. */
+const int kPackNone = 0, kPackRefuse = 1, kPackTake = 2;
+inline int PackClickRoad(int srcPack, int dstPack, int srcForeign, int dstForeign, int srcTakeable, int carrierMine)
+{
+    if (PackClickRefuse(srcPack, dstPack, srcForeign, dstForeign) == 0) return kPackNone;
+    if (srcPack == 0 && dstPack != 0 && srcForeign != 0 && srcTakeable != 0 && carrierMine != 0) return kPackTake;
+    return kPackRefuse;
+}
+
+/* gz-pack-take: what AddEntry is told about a destination change inside a pack. A row whose destination IS that pack (dstIsPack: the
+   drain matched the change to the very pack the click named) counts it like any other gain; any other row still refuses a change
+   inside a pack (1 = refused, as before). */
+inline int EntryInOtherPack(int entryInPack, int dstIsPack)
+{
+    return (entryInPack != 0 && dstIsPack == 0) ? 1 : 0;
+}
+
 inline int Applies(int ourMine, int theirMine, int theirNamed, int shop)
 {
     return (ourMine != 0 && theirMine == 0 && theirNamed != 0 && shop == 0) ? 1 : 0;

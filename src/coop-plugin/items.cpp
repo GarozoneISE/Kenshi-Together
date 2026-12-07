@@ -332,8 +332,11 @@ int BoxPutRefusedCantMake(const char* key, const char* road, int player);
 int BoxPutRefusedGui(void* gui, const char* road);
 int BoxPutRefusedObj(void* obj, const char* road, int player);
 /* gz-pack (rcgive::PackClickRefuse): MAIN THREAD. 1 = a right-click between a pack's own window and a box or character another game
-   writes is refused before the engine moves anything (told once in a while in grey chat); 0 = the click goes on as before */
-int ItRcPackRefused(void* gui, void* sendingTo);
+   writes is refused before the engine moves anything (told once in a while in grey chat); 0 = the click goes on as before.
+   gz-pack-take (rcgive::PackClickRoad): a TAKE out of such a container into a pack worn by one of this game's own characters is not
+   refused - takeDstOut (an ItEntry, declared below) is then that character with the pack's path (bagPath.has 1, bag the pack) and the
+   click is recorded on the right-click road with it as the destination; otherwise takeDstOut is cleared (ch 0). */
+int ItRcPackRefused(void* gui, void* sendingTo, void* takeDstOut);
 /* MAIN THREAD: a write of box record `id`: the kept record's rows this game cannot make appended unchanged; returns how many */
 size_t BoxAsideAppend(const std::string& id, std::vector<cooppar::ParityItem>* items);
 std::string BoxRecIdForKey(const std::string& key, void* b);
@@ -4656,6 +4659,9 @@ void LootRelPlace(int stage, void* before, void* after);
    engine moves anything (an unrecorded click could not be paired). The drain pairs each row (ItRcGiveDrainPass). */
 const int kRcRowCap = 16, kRcPieceCap = 32;   /* kRcPieceCap: a row's calls - one unit and at most one destination object each */
 const int kRcRefusedResult = 11;   /* TradeResult 0xB - the engine's own refusal when a side has no inventory (decomp_713150 :297) */
+/* gz-pack-take: clicks recorded as a take into a pack our own character wears (ItRcPackRefused) / such clicks refused because the
+   click could not be armed (the clicked item or its section did not read) */
+long long g_rcPackTake = 0, g_rcPackTakeUnarmed = 0;
 struct ItRcGiveRow { int used; int net; int part; int give; void* ourCh; unsigned int ourUid; void* item; char section[kSecCap]; int x, y; int units; int gone;
                      int calls; LONG lo, hi; ItEntry fe; ItEntry src; ItEntry dst; };   /* net 1: built by the net (ItRcNetPass), not a click;
                                                                                         part 1: one object of a T-932 split give */
@@ -4701,13 +4707,17 @@ int ItRcSide(void* gui, ItEntry* e, void** invOut)
     return 1;
 }
 unsigned int ItRcUidOf(const ItEntry& e) { return (e.kind == kKindChar && ItPlaus(e.ch)) ? FindSpawnedUid(e.ch) : 0; }
-void ItRcGiveBegin(ItRcGiveArm* a, void* gui, const void* sectionStr, void* sendingTo)
+/* packDst (gz-pack-take, ItRcPackRefused): the destination window is a pack worn by one of our own characters - that character with
+   the pack's path stands for the destination window (0 = the destination window as ItRcSide reads it). */
+void ItRcGiveBegin(ItRcGiveArm* a, void* gui, const void* sectionStr, void* sendingTo, const ItEntry* packDst)
 {
     a->armed = 0; a->refuseOffMain = 0;
     if (g_base == 0 || ItApplying() || !ItPlaus(sectionStr)) return;
     void* sinv = 0;
     void* dinv = 0;
-    if (ItRcSide(gui, &a->src, &sinv) == 0 || ItRcSide(sendingTo, &a->dst, &dinv) == 0) return;
+    if (ItRcSide(gui, &a->src, &sinv) == 0) return;
+    if (packDst != 0) std::memcpy(&a->dst, packDst, sizeof(ItEntry));
+    else if (ItRcSide(sendingTo, &a->dst, &dinv) == 0) return;
     const unsigned int su = ItRcUidOf(a->src), du = ItRcUidOf(a->dst);
     const int srcOurs = (su != 0 && net::IsUidMine(su)) ? 1 : 0;
     const int dstOurs = (du != 0 && net::IsUidMine(du)) ? 1 : 0;
@@ -4747,7 +4757,8 @@ int ItRcGiveRowFor(const ItRcGiveArm* a, int* merge)
         const ItRcGiveRow& r = g_rcRow[i];
         if (r.used == 0 || r.gone != 0 || r.give != a->give || r.ourCh != a->ourCh || r.item != a->item || r.x != a->x || r.y != a->y
             || std::strcmp(r.section, a->section) != 0 || r.src.kind != a->src.kind || r.dst.kind != a->dst.kind
-            || r.src.ch != a->src.ch || r.dst.ch != a->dst.ch || r.src.box != a->src.box || r.dst.box != a->dst.box) continue;
+            || r.src.ch != a->src.ch || r.dst.ch != a->dst.ch || r.src.box != a->src.box || r.dst.box != a->dst.box
+            || r.dst.bag != a->dst.bag) continue;   /* gz-pack-take: the same pack (0 on a character or box destination) */
         if (rcgive::RowFull(r.calls, kRcPieceCap) != 0) return -1;   /* this shift-click's row is full: its next call is refused */
         *merge = 1;
         return i;
@@ -4815,14 +4826,16 @@ int* detour_rclickTrade(void* gui, int* ret, const void* sectionStr, int x, int 
         if (ret != 0) ret[0] = kRcRefusedResult;
         return ret;
     }
-    if (ItRcPackRefused(gui, sendingTo) != 0)
+    static ItEntry s_packDst;   /* gz-pack-take: a take into a pack our own character wears - that character and the pack's path */
+    if (ItRcPackRefused(gui, sendingTo, &s_packDst) != 0)
     {   /* gz-pack: a pack window on one side, a container another game writes on the other - the move could not be paired */
         if (ret != 0) ret[0] = kRcRefusedResult;
         return ret;
     }
+    const int packTake = (s_packDst.ch != 0) ? 1 : 0;
     ItRcGiveArm rg;   /* T-1079: the item the click names - what it lost and the ring window, for the drain's pairing */
     std::memset(&rg, 0, sizeof(rg));
-    ItRcGiveBegin(&rg, gui, sectionStr, sendingTo);
+    ItRcGiveBegin(&rg, gui, sectionStr, sendingTo, (packTake != 0) ? &s_packDst : 0);
     ItRcGiveBeginItem(&rg, x, y);
     {
         int rgMerge = 0;
@@ -4831,6 +4844,13 @@ int* detour_rclickTrade(void* gui, int* ret, const void* sectionStr, int x, int 
         {   /* off the main thread, or no row is left to record this click: it could not be paired, so it is refused before the engine
                moves anything */
             ++g_rcGiveN[(offMain != 0) ? kRcRefusedOffMain : kRcRefusedFull];
+            if (ret != 0) ret[0] = kRcRefusedResult;
+            return ret;
+        }
+        if (packTake != 0 && rg.armed == 0)
+        {   /* gz-pack-take: the take into the pack could not be recorded (the clicked item or its section did not read) - a pack click
+               that is not recorded is the duplicate gz-pack refuses, so it stays refused */
+            ++g_rcPackTakeUnarmed;
             if (ret != 0) ret[0] = kRcRefusedResult;
             return ret;
         }
@@ -30562,6 +30582,15 @@ int ItRcSameSide(const ItEntry& e, const ItEntry& side)
     if (side.kind == kKindBox) return (e.kind == kKindBox && std::strcmp(e.boxKey, side.boxKey) == 0) ? 1 : 0;
     return (e.kind == kKindChar && e.ch == side.ch) ? 1 : 0;
 }
+/* gz-pack-take: 1 = the change is in a row's destination. A pack destination (bagPath.has 1: the pack at that cell of our character,
+   ItRcPackRefused) takes only changes inside that very pack, as the drain resolved them (ItBagResolveEntry: the wearer, the pack's
+   cell); any other destination is ItRcSameSide exactly. */
+int ItRcOnDst(const ItEntry& e, const ItEntry& dst)
+{
+    if (dst.bagPath.has == 0) return ItRcSameSide(e, dst);
+    return (e.kind == kKindChar && e.ch == dst.ch && e.bagPath.has == 1 && std::strcmp(e.bagPath.section, dst.bagPath.section) == 0
+            && e.bagPath.x == dst.bagPath.x && e.bagPath.y == dst.bagPath.y) ? 1 : 0;
+}
 /* The record of the object a change names: op 0 / op 1 carry it; op 2 / op 3 read it off the object while it is in that container.
    1 = read into `sid` (kSidCap). */
 int ItRcChangeSid(const ItEntry& e, unsigned int uid, char* sid)
@@ -30713,7 +30742,7 @@ int ItRcGiveJobBuild(int j, const ItRcGiveRow& r, const int* idx, int n, int* co
         const int handled = (consumed[k] != 0 || (skip != 0 && skip[k] != 0)) ? 1 : 0;
         const int inWindow = tradecharge::SeqInWindow((unsigned long)e.seq, (unsigned long)r.lo, (unsigned long)r.hi);
         const int isSrcObj = (e.item == r.item) ? 1 : 0;
-        const int onSrc = ItRcSameSide(e, r.src), onDst = ItRcSameSide(e, r.dst);
+        const int onSrc = ItRcSameSide(e, r.src), onDst = ItRcOnDst(e, r.dst);
         int role = rcgive::JobRole(r.net, handled, inWindow, e.op, isSrcObj, onSrc, onDst, 1, 1, 1);
         if (role == rcgive::kJobDest && pi < 0)
         {
@@ -30733,7 +30762,8 @@ int ItRcGiveJobBuild(int j, const ItRcGiveRow& r, const int* idx, int n, int* co
         ++entries;
         if (firstK < 0) firstK = k;
         if (jb.entN >= kRcEntCap
-            || rcgive::AddEntry(pc, &pieces, kRcPieceCap, ob, e.op, e.quantity, e.qtyBefore, e.bagPath.has) == 0) { ++uncounted; continue; }
+            || rcgive::AddEntry(pc, &pieces, kRcPieceCap, ob, e.op, e.quantity, e.qtyBefore,
+                                rcgive::EntryInOtherPack(e.bagPath.has, r.dst.bagPath.has)) == 0) { ++uncounted; continue; }
         for (int p = 0; p < pieces; ++p) if (pc[p].obj == ob) pi = p;
         if (jb.entN == 0) std::memcpy(&jb.dstTpl, &e, sizeof(ItEntry));   /* the destination as the hooks address it */
         ItRcPiece& rp = jb.pc[pi];
@@ -65161,14 +65191,16 @@ int BoxPutRefusedObj(void* obj, const char* road, int player)
 }
 long long g_rcPackRefused = 0;
 unsigned int g_rcPackSaidAt = 0;
-/* one window's side for the pack rule: *pack 1 = a pack's own window; *foreign 1 = a box or a character this game does not write */
-static void ItRcPackSide(void* gui, int* pack, int* foreign)
+/* one window's side for the pack rule: *pack 1 = a pack's own window; *foreign 1 = a box or a character this game does not write.
+   eOut: the window's entry as ItAddressee reads it (a pack's: kind kKindBag, bag the pack, bagPath its cell as its own fields say). */
+static void ItRcPackSide(void* gui, int* pack, int* foreign, ItEntry* eOut)
 {
     *pack = 0; *foreign = 0;
+    ItClear(eOut);
     void* inv = 0;
     if (!ItPlaus(gui) || ItGuiInventoryCall(gui, &inv) == 0 || !ItPlaus(inv)) return;
-    ItEntry e; ItClear(&e);
-    if (ItAddressee(inv, &e) == 0) return;
+    ItEntry& e = *eOut;
+    if (ItAddressee(inv, &e) == 0) { ItClear(eOut); return; }
     if (e.kind == kKindBag) { *pack = 1; return; }
     if (e.kind == kKindBox) { *foreign = (ItBoxVerdict(e) != kBoxMine) ? 1 : 0; return; }
     if (e.kind == kKindChar)
@@ -65177,23 +65209,103 @@ static void ItRcPackSide(void* gui, int* pack, int* foreign)
         *foreign = (u != 0 && net::IsUidMine(u)) ? 0 : 1;
     }
 }
-int ItRcPackRefused(void* gui, void* sendingTo)
+/* gz-pack-take: MAIN THREAD. The character whose top level holds `pack`, by POINTER COMPARE only - first at the cell the pack's own
+   fields name (bp), else by a scan of each character's top level: the walk ItBagResolveEntry makes, over characters only (the take's
+   pack must be worn by one of our own characters; a pack in a box, in another pack or on the ground is found nowhere here). 1 = found:
+   *chOut the character, *bpOut the pack's cell there (has 1) - the same cell the drain resolves the pack's ring entries to. */
+static int ItRcPackCarrier(void* pack, const ItBagPath& bp, void** chOut, ItBagPath* bpOut)
 {
+    *chOut = 0;
+    std::memset(bpOut, 0, sizeof(ItBagPath));
+    if (pack == 0 || bp.has != 1 || !ItPlaus(coop::GameWorldPtr())) return 0;
+    const GameHashSet< ::Character*>::type& all = coop::GameWorldPtr()->activeCharacters();
+    if (all.size() > 20000) return 0;
+    for (int pass = 0; pass < 2; ++pass)
+        for (GameHashSet< ::Character*>::type::const_iterator it = all.begin(); it != all.end(); ++it)
+        {
+            ::Character* ch = *it;
+            if (!ItObj(ch)) continue;
+            ::Inventory* inv = ItInventoryOf(ch);
+            if (inv == 0) continue;
+            char sec[kSecCap];
+            sec[0] = 0;
+            int x = 0, y = 0;
+            if (pass == 0)
+            {
+                if (ItBagAtRung(inv, pack, bp) == 0) continue;
+                std::memcpy(sec, bp.section, kSecCap);
+                x = bp.x; y = bp.y;
+            }
+            else if (ItBagScanInv(inv, pack, sec, &x, &y) == 0) continue;
+            sec[kSecCap - 1] = 0;
+            if (sec[0] == 0 || x < 0 || y < 0) return 0;
+            *chOut = (void*)ch;
+            bpOut->has = 1;
+            std::memcpy(bpOut->section, sec, kSecCap);
+            bpOut->x = x; bpOut->y = y;
+            return 1;
+        }
+    return 0;
+}
+int ItRcPackRefused(void* gui, void* sendingTo, void* takeDstOut)
+{
+    ItEntry* const takeDst = (ItEntry*)takeDstOut;
+    if (takeDst != 0) ItClear(takeDst);
     if (g_base == 0 || ItOnMainThread() == 0 || ItApplying()) return 0;
     int sp = 0, sf = 0, dp = 0, df = 0;
-    ItRcPackSide(gui, &sp, &sf);
+    static ItEntry s_se, s_de;
+    ItRcPackSide(gui, &sp, &sf, &s_se);
     if (sp == 0 && sf == 0) return 0;
-    ItRcPackSide(sendingTo, &dp, &df);
+    ItRcPackSide(sendingTo, &dp, &df, &s_de);
     if (rcgive::PackClickRefuse(sp, dp, sf, df) == 0) return 0;
+    /* gz-pack-take: their container -> a pack. The source must be one the take road names (a box held by another game, not a shop's
+       stock; another game's character with a uid) and the pack's wearer one of our own characters, found by a pointer compare */
+    int takeable = 0, carrierMine = 0;
+    void* carrier = 0;
+    unsigned int carrierUid = 0;
+    ItBagPath cbp;
+    std::memset(&cbp, 0, sizeof(cbp));
+    if (sp == 0 && dp != 0 && sf != 0 && takeDst != 0)
+    {
+        if (s_se.kind == kKindBox)
+        {
+            void* const bld = ItBoxResolve(s_se.boxKey);
+            takeable = (ItBoxVerdict(s_se) == kBoxHeld && bld != 0 && ItShopPieceBuildingAny(bld) == 0) ? 1 : 0;
+        }
+        else if (s_se.kind == kKindChar)
+        {
+            const unsigned int su = ItRcUidOf(s_se);
+            takeable = (su != 0 && !net::IsUidMine(su)) ? 1 : 0;
+        }
+        if (takeable != 0 && s_de.kind == kKindBag && ItRcPackCarrier(s_de.bag, s_de.bagPath, &carrier, &cbp) != 0)
+        {
+            carrierUid = FindSpawnedUid(carrier);
+            carrierMine = (carrierUid != 0 && net::IsUidMine(carrierUid)) ? 1 : 0;
+        }
+    }
+    const int road = rcgive::PackClickRoad(sp, dp, sf, df, takeable, carrierMine);
+    if (road == rcgive::kPackTake && takeDst != 0)
+    {   /* the destination is our character, through the pack at cbp: the right-click road records it as a take onto that character */
+        takeDst->kind = kKindChar; takeDst->ch = carrier; takeDst->bag = s_de.bag;
+        takeDst->bagPath = cbp;
+        ++g_rcPackTake;
+        if (g_rcPackTake <= 20)
+            DebugLog("[ITEMS] gz-pack-take: right-click take into a pack worn by uid " + N((long long)carrierUid) + " (pack at " + std::string(cbp.section)
+                     + " " + N((long long)cbp.x) + "," + N((long long)cbp.y) + ") - recorded as a take onto that character, the writer is asked"
+                       " (rcPackTake=" + N(g_rcPackTake) + ")");
+        return 0;
+    }
+    if (road != rcgive::kPackRefuse) return 0;
     ++g_rcPackRefused;
     const unsigned int now = ::GetTickCount();
     if (g_rcPackSaidAt == 0 || (unsigned int)(now - g_rcPackSaidAt) >= 10000u)
     {
         g_rcPackSaidAt = now;
-        ChatNoticeLine(-1, std::string(), "Right-click between a backpack window and another player's container is not supported yet:"
-                       " right-click it into the character's own inventory first.");
+        ChatNoticeLine(-1, std::string(), "Right-click from a backpack into another player's container (or into a backpack your own"
+                       " character does not wear) is not supported yet: right-click it into the character's own inventory first.");
         DebugLog("[ITEMS] gz-pack: right-click between a pack window and a container another game writes REFUSED (srcPack=" + N((long long)sp)
                  + " dstPack=" + N((long long)dp) + " srcForeign=" + N((long long)sf) + " dstForeign=" + N((long long)df)
+                 + " srcTakeable=" + N((long long)takeable) + " carrierMine=" + N((long long)carrierMine)
                  + ") - nothing moved (rcPackRefused=" + N(g_rcPackRefused) + ")");
     }
     return 1;

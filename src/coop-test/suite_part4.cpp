@@ -5408,6 +5408,58 @@ void t_gz_pack_click_refuse()
     if (PackClickRefuse(0, 0, 1, 0) != 0) Fail("gz-pack: their box -> our character - the recorded road, unchanged");
     if (PackClickRefuse(1, 1, 0, 0) != 0) Fail("gz-pack: pack window to pack window - unchanged");
 }
+void t_gz_pack_take_road()
+{
+    using namespace rcgive;
+    /* PackClickRoad(srcPack, dstPack, srcForeign, dstForeign, srcTakeable, carrierMine) */
+    if (PackClickRoad(0, 1, 1, 0, 1, 1) != kPackTake) Fail("gz-pack-take: their held box -> a pack our own character wears - recorded as a take");
+    if (PackClickRoad(0, 1, 1, 0, 1, 0) != kPackRefuse) Fail("gz-pack-take: the pack's wearer is not established as ours - still refused");
+    if (PackClickRoad(0, 1, 1, 0, 0, 1) != kPackRefuse) Fail("gz-pack-take: a source the take road cannot name (unowned box, no uid, a shop) - still refused");
+    if (PackClickRoad(1, 0, 0, 1, 1, 1) != kPackRefuse) Fail("gz-pack-take: our pack -> their box (a give out of a pack) - still refused");
+    if (PackClickRoad(1, 1, 1, 1, 1, 1) != kPackRefuse) Fail("gz-pack-take: a pack on both sides - never the take road");
+    if (PackClickRoad(0, 1, 0, 0, 1, 1) != kPackNone) Fail("gz-pack-take: our own box -> our pack - not this rule, unchanged");
+    if (PackClickRoad(0, 0, 1, 0, 1, 1) != kPackNone) Fail("gz-pack-take: their box -> our character - the recorded road, unchanged");
+    if (PackClickRoad(1, 0, 0, 0, 1, 1) != kPackNone) Fail("gz-pack-take: our pack -> our character - unchanged");
+    /* EntryInOtherPack(entryInPack, dstIsPack): AddEntry's inPack */
+    if (EntryInOtherPack(1, 1) != 0) Fail("gz-pack-take: a gain inside the very pack the row names is counted");
+    if (EntryInOtherPack(1, 0) != 1) Fail("gz-pack-take: a gain inside a pack on a character row is still refused");
+    if (EntryInOtherPack(0, 0) != 0 || EntryInOtherPack(0, 1) != 0) Fail("gz-pack-take: a gain outside any pack - unchanged");
+}
+/* gz-pack-take: the reported case - a stack of 4 shift-clicked into a one-unit-per-square pack: four calls, three copies and the
+   object itself, each on its own square of the pack. Every unit is a piece of the row, they sum to the units lost: paired, each
+   piece undone as a whole object (the source object left on the last call) - nothing is made twice. */
+void t_gz_pack_take_one_per_square()
+{
+    using namespace rcgive;
+    int units = 0;
+    for (int c = 0; c < 3; ++c) units += UnitsMoved(4 - c, 1, 3 - c);   /* three copies off a stack that stays */
+    units += UnitsMoved(1, 0, -1);                                       /* the last unit leaves as the object itself */
+    if (units != 4) Fail("gz-pack-take: the four calls of a shift-click lost 4 units");
+    Piece pc[8];
+    int n = 0;
+    const unsigned long long objs[4] = { 11ULL, 12ULL, 13ULL, 14ULL };
+    for (int i = 0; i < 4; ++i)
+        if (AddEntry(pc, &n, 8, objs[i], 0, 1, 0, EntryInOtherPack(1, 1)) != 1) Fail("gz-pack-take: each unit's square in the pack is counted");
+    if (n != 4) Fail("gz-pack-take: four objects in the pack, four pieces");
+    const int same[4] = { 1, 1, 1, 1 };
+    if (Decide(units, 4, 0, pc, n, same) != kPair) Fail("gz-pack-take: four units lost, four listed in the pack - paired (asked of the writer)");
+    for (int i = 0; i < n; ++i)
+        if (PieceRoad(0, 1, 1, pc[i].gain) != kPrWhole) Fail("gz-pack-take: each one-unit piece goes back whole into their cell for the request");
+    /* the old refusal (a pack change on a character row) still sends the row back, never half-paired */
+    Piece pq[8];
+    int m = 0;
+    if (AddEntry(pq, &m, 8, 21ULL, 0, 1, 0, EntryInOtherPack(1, 0)) != 0) Fail("gz-pack-take: a pack gain on a character row is not counted");
+    if (Decide(1, 1, 1, pq, m, same) != kBack) Fail("gz-pack-take: an uncounted pack gain on a character row - back, as before");
+    /* the shift-click stopped after two of four units: the stack stays, each piece is units split back onto it */
+    Piece pr[8];
+    int k = 0;
+    AddEntry(pr, &k, 8, 31ULL, 0, 1, 0, 0);
+    AddEntry(pr, &k, 8, 32ULL, 0, 1, 0, 0);
+    if (Decide(UnitsMoved(4, 1, 3) + UnitsMoved(3, 1, 2), 2, 0, pr, k, same) != kPair) Fail("gz-pack-take: two of four units, two squares - paired");
+    if (PieceRoad(0, 0, 1, 1) != kPrSplit) Fail("gz-pack-take: the source stack stays - each unit goes back onto it");
+    /* a pack that took fewer units than were lost (or a gain of another record) never pairs: the units go back */
+    if (Decide(4, 3, 0, pc, 3, same) != kBack) Fail("gz-pack-take: fewer units in the pack than lost - back to the source");
+}
 void t_t1079_give_whole_stack()
 {
     using namespace rcgive;
