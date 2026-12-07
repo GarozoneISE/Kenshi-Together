@@ -10539,3 +10539,371 @@ void t_gz_theft_wiring()
     if (pol == std::string::npos || chr == std::string::npos || !(pol < a && a < chr)) Fail("gz-theft wiring: the judgement is not in the box branch after the access policy");
 }
 }   /* namespace suite */
+
+/* ---- gz-respawn (2026-12-07, src/common/gzrespawn.h): why a town group with people missing is not rebuilt ------------------------- */
+/* The report: "the barmen still have not respawned". Both dead barmen led bar squads (44422-rebirth.mod, "regenerates" 0) whose guards
+   live: 1 missing of 4. The game's marker 0x929150 rebuilds a group that does not regenerate only once 60% of it is missing with room in
+   the town's budget, so it never picks them; the 5-day walk now says so (once per group per period) and `townres show` lists every
+   group with people missing. gzrespawn::MarkerWhy must pick exactly what coopt2::MarkerPass picks - nothing about the rule changes. */
+#include "../common/gzrespawn.h"
+namespace suite {
+namespace {
+coopt2::MarkIn GzRespawnGroup(int orig, int living, int regen)
+{
+    coopt2::MarkIn m;
+    m.counted = 1; m.whole = 1; m.canRefresh = 1; m.regenerates = regen; m.orig = orig; m.living = living;
+    return m;
+}
+}
+void t_gz_respawn_share_need()
+{
+    /* the smallest missing count with orig x 0.6 <= missing, in the engine's double compare */
+    const int want[21] = { 0, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6, 7, 8, 8, 9, 9, 10, 11, 11, 12, 12 };
+    for (int o = 0; o <= 20; ++o)
+        if (gzrespawn::ShareNeed(o) != want[o]) Fail("gz-respawn: ShareNeed(" + I(o) + ") = " + I(gzrespawn::ShareNeed(o)) + ", not " + I(want[o]));
+    if (gzrespawn::ShareNeed(-3) != 0) Fail("gz-respawn: ShareNeed of a negative size is not 0");
+    /* ShareNeed agrees with MarkOne's own share test at every size (a budget wide open, no regeneration) */
+    for (int o = 1; o <= 64; ++o)
+    {
+        const int need = gzrespawn::ShareNeed(o);
+        int t1 = 0, t2 = 0;
+        const coopt2::MarkIn at = GzRespawnGroup(o, o - need, 0), below = GzRespawnGroup(o, o - need + 1, 0);
+        if (coopt2::MarkOne(at, 1.0e6f, 1, &t1) != 1) Fail("gz-respawn: MarkOne does not pick " + I(need) + " missing of " + I(o));
+        if (need > 1 && coopt2::MarkOne(below, 1.0e6f, 1, &t2) != 0) Fail("gz-respawn: MarkOne picks " + I(need - 1) + " missing of " + I(o) + " (below the share)");
+    }
+    if (gzrespawn::BudgetRoom(10.0f, 7) != 3 || gzrespawn::BudgetRoom(7.9f, 3) != 4 || gzrespawn::BudgetRoom(2.0f, 5) != -3) Fail("gz-respawn: BudgetRoom is not (int)(budget - total)");
+}
+void t_gz_respawn_barman_case()
+{
+    namespace gr = gzrespawn;
+    int total = 0, room = 0;
+    /* the Hub bar: a barman of four dead, the recipe does not regenerate - not picked, and said */
+    coopt2::MarkIn bar = GzRespawnGroup(4, 3, 0);
+    total = 20;
+    int w = gr::WhyOne(bar, 40.0f, 1, &total, &room);
+    if (w != gr::kShareShort) Fail("gz-respawn: 1 missing of 4 (no regeneration) is not shareShort but " + std::string(gr::WhyName(w)));
+    if (total != 20 || room != 20) Fail("gz-respawn: a node not picked moved the total, or the room is not budget - total");
+    if (gr::SayNotPicked(w, 0) != 1) Fail("gz-respawn: the barman's squad is not said");
+    if (gr::SayNotPicked(w, 1) != 0) Fail("gz-respawn: a group the engine already marked is said as not picked");
+    /* three of four missing with room in the budget: picked, and the total grows by the missing count (MarkOne's arithmetic) */
+    bar = GzRespawnGroup(4, 1, 0); total = 20;
+    w = gr::WhyOne(bar, 40.0f, 1, &total, &room);
+    if (w != gr::kPicked || total != 23) Fail("gz-respawn: 3 missing of 4 within the budget is not picked (or the total did not grow by 3)");
+    if (gr::SayNotPicked(w, 0) != 0) Fail("gz-respawn: a picked group is said as not picked");
+    /* three of four missing, the budget has room for 2: budgetShort */
+    bar = GzRespawnGroup(4, 1, 0); total = 20;
+    w = gr::WhyOne(bar, 22.5f, 1, &total, &room);
+    if (w != gr::kBudgetShort || room != 2) Fail("gz-respawn: 3 missing with room 2 is not budgetShort (room " + I(room) + ")");
+    if (gr::SayNotPicked(w, 0) != 1) Fail("gz-respawn: a budget-short group is not said");
+    /* a regenerating resident recipe is picked at one missing, whatever the budget; a patrol is not (the marker's own rule) */
+    bar = GzRespawnGroup(4, 3, 1); total = 50;
+    if (gr::WhyOne(bar, 0.0f, 1, &total, &room) != gr::kPicked) Fail("gz-respawn: a regenerating resident group with one missing is not picked");
+    total = 50;
+    if (gr::WhyOne(bar, 0.0f, 0, &total, &room) != gr::kShareShort) Fail("gz-respawn: a regenerating patrol with one missing is picked");
+    /* the earlier tests, in MarkOne's order */
+    coopt2::MarkIn g = GzRespawnGroup(4, 0, 0); g.counted = 0; total = 0;
+    if (gr::WhyOne(g, 99.0f, 1, &total, &room) != gr::kNotCounted) Fail("gz-respawn: an uncounted node is not notCounted");
+    g = GzRespawnGroup(4, 0, 0); g.whole = 0;
+    if (gr::WhyOne(g, 99.0f, 1, &total, &room) != gr::kNotWhole) Fail("gz-respawn: a group not whole is not notWhole");
+    g = GzRespawnGroup(4, 0, 0); g.canRefresh = 0;
+    if (gr::WhyOne(g, 99.0f, 1, &total, &room) != gr::kSlaveGroup) Fail("gz-respawn: a slave group is not slaveGroup");
+    g = GzRespawnGroup(4, 4, 1);
+    if (gr::WhyOne(g, 99.0f, 1, &total, &room) != gr::kNoneMissing) Fail("gz-respawn: a full group is not noneMissing");
+    for (int x = gr::kNotCounted; x < gr::kWhyCount; ++x)
+        if (x != gr::kShareShort && x != gr::kBudgetShort && gr::SayNotPicked(x, 0) != 0) Fail(std::string("gz-respawn: ") + gr::WhyName(x) + " is said");
+    /* a dead town: nothing picked, every node townDead, nothing said */
+    coopt2::MarkIn res[2] = { GzRespawnGroup(4, 1, 1), GzRespawnGroup(4, 3, 0) }, pat[1] = { GzRespawnGroup(5, 0, 0) };
+    unsigned char wr[2], wp[1]; int rr[2], rp[1];
+    if (gr::MarkerWhy(res, 2, 99.0f, pat, 1, 99.0f, 1, wr, wp, rr, rp) != 0 || wr[0] != gr::kTownDead || wr[1] != gr::kTownDead || wp[0] != gr::kTownDead)
+        Fail("gz-respawn: a dead town's nodes are not all townDead");
+    if (gr::SayNotPicked(gr::kTownDead, 0) != 0) Fail("gz-respawn: a dead town's group is said");
+    /* names: one each, distinct, and '?' outside */
+    for (int a = 0; a < gr::kWhyCount; ++a)
+        for (int b = a + 1; b < gr::kWhyCount; ++b)
+            if (std::string(gr::WhyName(a)) == gr::WhyName(b)) Fail("gz-respawn: two reasons share the name " + std::string(gr::WhyName(a)));
+    if (std::string(gr::WhyName(gr::kWhyCount)) != "?" || std::string(gr::WhyName(-1)) != "?") Fail("gz-respawn: a name outside the reasons is not '?'");
+}
+void t_gz_respawn_matches_marker()
+{
+    /* MarkerWhy picks exactly MarkerPass's nodes and counts, over many lists (a fixed LCG: the same run every time) */
+    unsigned int seed = 12345u;
+    coopt2::MarkIn res[12], pat[12];
+    unsigned char kr[12], kp[12], wr[12], wp[12];
+    int rr[12], rp[12];
+    int pickedSeen = 0, budgetShortSeen = 0, shareShortSeen = 0;
+    for (int run = 0; run < 4000; ++run)
+    {
+        int nr = 0, np = 0;
+        seed = seed * 1103515245u + 12345u; nr = (int)((seed >> 16) % 13u);
+        seed = seed * 1103515245u + 12345u; np = (int)((seed >> 16) % 13u);
+        for (int k = 0; k < 2; ++k)
+            for (int i = 0; i < (k == 0 ? nr : np); ++i)
+            {
+                coopt2::MarkIn& m = (k == 0) ? res[i] : pat[i];
+                seed = seed * 1103515245u + 12345u; const unsigned r = seed >> 8;
+                m.counted = (r % 11u) != 0 ? 1 : 0;
+                m.whole = ((r >> 4) % 9u) != 0 ? 1 : 0;
+                m.canRefresh = ((r >> 8) % 9u) != 0 ? 1 : 0;
+                m.regenerates = ((r >> 12) % 5u) == 0 ? 1 : 0;
+                m.orig = (int)((r >> 14) % 9u);
+                m.living = m.orig > 0 ? (int)((r >> 18) % (unsigned)(m.orig + 1)) : 0;
+            }
+        seed = seed * 1103515245u + 12345u; const float br = (float)((seed >> 16) % 60u) + 0.5f * (float)((seed >> 8) & 1u);
+        seed = seed * 1103515245u + 12345u; const float bp = (float)((seed >> 16) % 60u);
+        seed = seed * 1103515245u + 12345u; const int dead = ((seed >> 16) % 17u) == 0 ? 1 : 0;
+        const int a = coopt2::MarkerPass(res, nr, br, pat, np, bp, dead, kr, kp);
+        const int b = gzrespawn::MarkerWhy(res, nr, br, pat, np, bp, dead, wr, wp, rr, rp);
+        if (a != b) { Fail("gz-respawn: MarkerWhy picked " + I(b) + " where MarkerPass marked " + I(a) + " (run " + I(run) + ")"); return; }
+        for (int i = 0; i < nr; ++i)
+        {
+            if ((kr[i] != 0) != (wr[i] == gzrespawn::kPicked)) { Fail("gz-respawn: resident " + I(i) + " differs from MarkerPass (run " + I(run) + ")"); return; }
+            if (wr[i] == gzrespawn::kPicked) ++pickedSeen; else if (wr[i] == gzrespawn::kBudgetShort) ++budgetShortSeen; else if (wr[i] == gzrespawn::kShareShort) ++shareShortSeen;
+        }
+        for (int i = 0; i < np; ++i)
+            if ((kp[i] != 0) != (wp[i] == gzrespawn::kPicked)) { Fail("gz-respawn: patrol " + I(i) + " differs from MarkerPass (run " + I(run) + ")"); return; }
+    }
+    if (pickedSeen == 0 || budgetShortSeen == 0 || shareShortSeen == 0) Fail("gz-respawn: the random lists never reached picked / budgetShort / shareShort (" + I(pickedSeen) + "," + I(budgetShortSeen) + "," + I(shareShortSeen) + ")");
+    /* the room each node saw is the budget minus the running total MarkerPass keeps (the barman's town: a pick before it shrinks it) */
+    coopt2::MarkIn two[2] = { GzRespawnGroup(5, 1, 0), GzRespawnGroup(4, 3, 0) };
+    unsigned char w2[2]; int r2[2];
+    gzrespawn::MarkerWhy(two, 2, 20.0f, 0, 0, 0.0f, 0, w2, 0, r2, 0);
+    if (w2[0] != gzrespawn::kPicked || r2[0] != 16 || w2[1] != gzrespawn::kShareShort || r2[1] != 12)
+        Fail("gz-respawn: the room did not follow the running total (got " + I(r2[0]) + "," + I(r2[1]) + ")");
+}
+void t_gz_respawn_wiring()
+{
+    const std::string tg = T313ReadFile("../coop-plugin/towngen.cpp");
+    if (tg.empty()) { Fail("gz-respawn wiring: towngen.cpp not readable"); return; }
+    const char* const need[] = {
+        "#include \"../common/gzrespawn.h\"",
+        "    gzrespawn::MarkerWhyTotal(mr, nr, br, mp, np, bp, townDead, gzWr, gzWp, gzRr, gzRp, &gzTotal);",
+        "                GzRespawnSay(T, tn, list, i, G, k == 0 ? gzWr[i] : gzWp[i], k == 0 ? gzRr[i] : gzRp[i]);",
+        "    if (gzrespawn::SayNotPicked(why, G.mark == 1 ? 1 : 0) == 0) return;",
+        "    if (T != 0 && !T->said.insert(std::make_pair(wid + \"|gzNotPicked\", 1)).second) return;",
+        "    GzRespawnShow(town, tn);",
+        /* the keeper rule: after the marker, from its total, picks only what the marker and the engine did not */
+        "    for (int i = 0; i < nr; ++i) gzAlr[i] = (kr[i] != 0 || gzMk[i] != 0) ? 1 : 0;",
+        "    gzrespawn::KeeperPass(mr, gzKf, gzAlr, nr, br, townDead, gzTotal, gzKw, gzKr);",
+        "            const int byKeeper = (k == 0 && gzKw[i] == gzrespawn::kKpPicked) ? 1 : 0;",
+        "            G.f.marked = gzrespawn::WalkPicked(byMarker, G.mark == 1 ? 1 : 0, byKeeper);",
+        "                if (k == 0) GzKeeperSay(T, tn, i, G, gzKw[i], gzKr[i], gzrespawn::KeeperNeed(m), gzKf[i]);",
+        "            const int v = coopt2::GroupVerdict(G.f, nosight);",
+        "            q.keeper = keeperPick ? 1 : 0;",
+        "                    w.keeper = q.keeper; if (q.keeper != 0) { ++g_gzKpAsked;",
+        "                if (kf.keeperLiving > 0) ++g_gzKpBack;",
+        "    if (townDead == 0) GzOffListScan(town, tn, gzOn, 2 * kT2Nodes, T);",
+        "        if (gzrespawn::OffListKeeperLost(1, 0, kf) == 0) continue;",
+        "    if (T != 0 && !T->said.insert(std::make_pair(wid + \"|gzKeeperNot\", 1)).second) return;",
+        "            if (gzrespawn::IsLeaderList(txt, len) == 0) continue;",
+        "    k->trader = coop::WsTemplateIsTrader(tpl);",
+        "            mt[*n] = *(void* const*)((const char*)c + 0x40);",
+        "\" gzKeeper[picked,queued,asked,rebuilt,keeperBack,budgetShort,unread,offList]=\"",
+    };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (tg.find(need[i]) == std::string::npos) Fail(std::string("gz-respawn wiring: missing in towngen.cpp: ") + need[i]);
+    /* the explanation runs on the walk's own pass, right after it; the keeper pass follows it; the walk's marker picks still come from MarkerPass alone */
+    const size_t mp = tg.find("    coopt2::MarkerPass(mr, nr, br, mp, np, bp, townDead, kr, kp);");
+    const size_t mw = tg.find("    gzrespawn::MarkerWhyTotal(mr, nr, br, mp, np, bp, townDead, gzWr, gzWp, gzRr, gzRp, &gzTotal);");
+    const size_t kpp = tg.find("    gzrespawn::KeeperPass(mr, gzKf, gzAlr, nr, br, townDead, gzTotal, gzKw, gzKr);");
+    const size_t bm = tg.find("const int byMarker = (k == 0) ? kr[i] : kp[i];");
+    if (mp == std::string::npos || mw == std::string::npos || kpp == std::string::npos || bm == std::string::npos || !(mp < mw && mw < kpp && kpp < bm) || mw - mp > 400)
+        Fail("gz-respawn wiring: MarkerWhyTotal / KeeperPass do not follow MarkerPass in the walk, or the picks no longer come from MarkerPass");
+    /* a keeper pick goes through the same verdict (sight, uniques, held...) as every pick: the pick precedes the verdict in the walk */
+    const size_t wp = tg.find("            G.f.marked = gzrespawn::WalkPicked(byMarker, G.mark == 1 ? 1 : 0, byKeeper);");
+    const size_t gv = tg.find("            const int v = coopt2::GroupVerdict(G.f, nosight);");
+    if (wp == std::string::npos || gv == std::string::npos || !(wp < gv)) Fail("gz-respawn wiring: the keeper pick does not reach the walk's GroupVerdict");
+    /* the trader flag is read the engine's way, nothing inserted */
+    const std::string ws = T313ReadFile("../coop-plugin/worldstate.cpp");
+    if (ws.find("int WsTemplateIsTrader(void* gd)") == std::string::npos || ws.find("std::memcmp(it->first.c_str(), \"is trader\", 9) == 0") == std::string::npos)
+        Fail("gz-respawn wiring: worldstate.cpp WsTemplateIsTrader does not walk \"is trader\"");
+}
+namespace {
+gzrespawn::KeeperFacts GzKeeperF(int trader, int leaders, int awake, int keeperLiving)
+{
+    gzrespawn::KeeperFacts k; k.trader = trader; k.leaderEntries = leaders; k.awake = awake; k.keeperLiving = keeperLiving;
+    return k;
+}
+}
+void t_gz_respawn_keeper_barman()
+{
+    namespace gr = gzrespawn;
+    /* the Hub bar: a trader group, the barman (its leader entry) dead, three guards alive - the marker says shareShort, the keeper rule picks it */
+    coopt2::MarkIn res[2] = { GzRespawnGroup(4, 3, 0), GzRespawnGroup(6, 6, 0) };
+    gr::KeeperFacts kf[2] = { GzKeeperF(1, 1, 1, 0), GzKeeperF(0, 1, 1, 1) };
+    unsigned char wr[2], already[2], kw[2]; int rr[2], kr[2], total = -1;
+    if (gr::MarkerWhyTotal(res, 2, 40.0f, 0, 0, 0.0f, 0, wr, 0, rr, 0, &total) != 0 || wr[0] != gr::kShareShort) Fail("gz-respawn keeper: the marker picked the barman's squad itself");
+    if (total != 9) Fail("gz-respawn keeper: the marker's final total is not the living count (" + I(total) + ")");
+    already[0] = already[1] = 0;
+    if (gr::KeeperPass(res, kf, already, 2, 40.0f, 0, total, kw, kr) != 1 || kw[0] != gr::kKpPicked) Fail("gz-respawn keeper: the barman's squad is not picked by the keeper rule");
+    if (kr[0] != 31) Fail("gz-respawn keeper: the room the barman's squad saw is not budget - total (" + I(kr[0]) + ")");
+    if (kw[1] != gr::kKpNotTrader) Fail("gz-respawn keeper: the full non-trader group is not notTrader");
+    if (gr::KeeperNeed(res[0]) != 1) Fail("gz-respawn keeper: the barman's squad does not need 1");
+    if (gr::KeeperSayNotPicked(kw[0]) != 0) Fail("gz-respawn keeper: a keeper pick is said as not picked");
+    /* the pick reaches the walk's verdict as any pick: awake, living, held, unseen -> queued */
+    coopt2::GroupFacts f; std::memset(&f, 0, sizeof(f));
+    f.marked = gr::WalkPicked(0, 0, kw[0] == gr::kKpPicked ? 1 : 0); f.living = 3; f.awake = 1; f.homeTown = 1; f.held = 1;
+    if (f.marked != 1 || coopt2::GroupVerdict(f, 0) != coopt2::kQueue) Fail("gz-respawn keeper: the barman's squad picked is not queued by GroupVerdict");
+    /* the running total grows by the need: a second keeper case after it sees the smaller room */
+    coopt2::MarkIn two[2] = { GzRespawnGroup(4, 3, 0), GzRespawnGroup(3, 2, 0) };
+    gr::KeeperFacts k2[2] = { GzKeeperF(1, 1, 1, 0), GzKeeperF(1, 2, 1, 0) };
+    unsigned char a2[2] = { 0, 0 }, w2[2]; int r2[2];
+    if (gr::KeeperPass(two, k2, a2, 2, 11.0f, 0, 5, w2, r2) != 2 || r2[0] != 6 || r2[1] != 5) Fail("gz-respawn keeper: the room did not follow the running total (" + I(r2[0]) + "," + I(r2[1]) + ")");
+    /* a group whose original size reads no larger than its living count still asks 1 (the keeper) */
+    if (gr::KeeperNeed(GzRespawnGroup(3, 3, 0)) != 1 || gr::KeeperNeed(GzRespawnGroup(5, 2, 0)) != 3) Fail("gz-respawn keeper: KeeperNeed is not max(missing, 1)");
+    /* names: one each, distinct, '?' outside */
+    for (int a = 0; a < gr::kKpWhyCount; ++a)
+        for (int b = a + 1; b < gr::kKpWhyCount; ++b)
+            if (std::string(gr::KeeperWhyName(a)) == gr::KeeperWhyName(b)) Fail("gz-respawn keeper: two reasons share the name " + std::string(gr::KeeperWhyName(a)));
+    if (std::string(gr::KeeperWhyName(gr::kKpWhyCount)) != "?" || std::string(gr::KeeperWhyName(-1)) != "?") Fail("gz-respawn keeper: a name outside the reasons is not '?'");
+    if (gr::IsLeaderList("leader", 6) != 1 || gr::IsLeaderList("leaders", 7) != 0 || gr::IsLeaderList("squad", 5) != 0 || gr::IsLeaderList("leadex", 6) != 0 || gr::IsLeaderList(0, 6) != 0)
+        Fail("gz-respawn keeper: IsLeaderList does not match \"leader\" alone");
+}
+void t_gz_respawn_keeper_lives()
+{
+    namespace gr = gzrespawn;
+    /* a trader group whose keeper lives (a guard died) is not picked, not said, and moves nothing */
+    coopt2::MarkIn g = GzRespawnGroup(4, 3, 0);
+    int total = 10, room = 0;
+    if (gr::KeeperOne(g, GzKeeperF(1, 1, 1, 1), 1, 0, 0, 40.0f, &total, &room) != gr::kKpKeeperLives || total != 10) Fail("gz-respawn keeper: a living keeper's group is picked (or moved the total)");
+    if (gr::KeeperSayNotPicked(gr::kKpKeeperLives) != 0) Fail("gz-respawn keeper: a living keeper's group is said");
+    if (gr::WalkPicked(0, 0, 0) != 0) Fail("gz-respawn keeper: WalkPicked picks nothing picked");
+    /* two leader entries, one of them living: the keeper lives */
+    if (gr::KeeperOne(g, GzKeeperF(1, 2, 1, 1), 1, 0, 0, 40.0f, &total, &room) != gr::kKpKeeperLives) Fail("gz-respawn keeper: one living leader-entry member of two is not keeperLives");
+    /* asleep: the keeper cannot be told - not picked, not said */
+    if (gr::KeeperOne(g, GzKeeperF(1, 1, 0, -1), 1, 0, 0, 40.0f, &total, &room) != gr::kKpAsleep || gr::KeeperSayNotPicked(gr::kKpAsleep) != 0) Fail("gz-respawn keeper: an asleep trader group is not asleep, or is said");
+    /* unread facts: not picked, said */
+    if (gr::KeeperOne(g, GzKeeperF(-1, -1, -1, -1), 1, 0, 0, 40.0f, &total, &room) != gr::kKpUnread) Fail("gz-respawn keeper: an unread trader flag is not unread");
+    if (gr::KeeperOne(g, GzKeeperF(1, -1, -1, -1), 1, 0, 0, 40.0f, &total, &room) != gr::kKpUnread) Fail("gz-respawn keeper: unread leader entries are not unread");
+    if (gr::KeeperOne(g, GzKeeperF(1, 1, 1, -1), 1, 0, 0, 40.0f, &total, &room) != gr::kKpUnread) Fail("gz-respawn keeper: unread members are not unread");
+    if (gr::KeeperSayNotPicked(gr::kKpUnread) != 1) Fail("gz-respawn keeper: an unread group is not said");
+    if (total != 10) Fail("gz-respawn keeper: a group not picked moved the total");
+}
+void t_gz_respawn_keeper_non_trader()
+{
+    namespace gr = gzrespawn;
+    int total = 0, room = 0;
+    /* a non-trader group with its leader dead is the marker's alone: the keeper rule never picks it */
+    coopt2::MarkIn g = GzRespawnGroup(4, 3, 0);
+    if (gr::KeeperOne(g, GzKeeperF(0, 1, 1, 0), 1, 0, 0, 99.0f, &total, &room) != gr::kKpNotTrader || total != 0) Fail("gz-respawn keeper: a non-trader group is picked");
+    if (gr::KeeperSayNotPicked(gr::kKpNotTrader) != 0) Fail("gz-respawn keeper: a non-trader group is said");
+    /* a trader template with no leader entry: no keeper to miss */
+    if (gr::KeeperOne(g, GzKeeperF(1, 0, 1, 0), 1, 0, 0, 99.0f, &total, &room) != gr::kKpNoLeaderEntry) Fail("gz-respawn keeper: a trader group with no leader entry is not noLeaderEntry");
+    /* patrols, not counted, not whole, slave groups, already picked: never the rule's */
+    if (gr::KeeperOne(g, GzKeeperF(1, 1, 1, 0), 0, 0, 0, 99.0f, &total, &room) != gr::kKpNotResident) Fail("gz-respawn keeper: a patrol is not notResident");
+    if (gr::KeeperOne(g, GzKeeperF(1, 1, 1, 0), 1, 0, 1, 99.0f, &total, &room) != gr::kKpAlreadyPicked) Fail("gz-respawn keeper: a group already picked is not alreadyPicked");
+    coopt2::MarkIn h = g; h.counted = 0;
+    if (gr::KeeperOne(h, GzKeeperF(1, 1, 1, 0), 1, 0, 0, 99.0f, &total, &room) != gr::kKpNotCounted) Fail("gz-respawn keeper: an uncounted node is not notCounted");
+    h = g; h.whole = 0;
+    if (gr::KeeperOne(h, GzKeeperF(1, 1, 1, 0), 1, 0, 0, 99.0f, &total, &room) != gr::kKpNotWhole) Fail("gz-respawn keeper: a group not whole is not notWhole");
+    h = g; h.canRefresh = 0;
+    if (gr::KeeperOne(h, GzKeeperF(1, 1, 1, 0), 1, 0, 0, 99.0f, &total, &room) != gr::kKpSlaveGroup) Fail("gz-respawn keeper: a slave group is not slaveGroup");
+    if (total != 0) Fail("gz-respawn keeper: a refused node moved the total");
+    /* the marker's picks and reasons are unchanged by the keeper rule, over many lists (the same LCG idea as matches_marker):
+       every marker pick reads alreadyPicked, a non-trader is never picked, the total starts at the marker's own, and grows only by keeper needs */
+    unsigned int seed = 777u;
+    coopt2::MarkIn res[12], pat[4];
+    gr::KeeperFacts kf[12];
+    unsigned char kr[12], kp[4], wr[12], wp[4], al[12], kw[12];
+    int keeperPicks = 0, keeperBudgetShort = 0;
+    for (int run = 0; run < 4000; ++run)
+    {
+        seed = seed * 1103515245u + 12345u; const int nr = (int)((seed >> 16) % 13u);
+        seed = seed * 1103515245u + 12345u; const int np = (int)((seed >> 16) % 5u);
+        for (int i = 0; i < nr; ++i)
+        {
+            seed = seed * 1103515245u + 12345u; const unsigned r = seed >> 6;
+            res[i] = GzRespawnGroup((int)(r % 9u), 0, ((r >> 4) % 5u) == 0 ? 1 : 0);
+            res[i].living = res[i].orig > 0 ? (int)((r >> 8) % (unsigned)(res[i].orig + 1)) : 0;
+            res[i].whole = ((r >> 12) % 9u) != 0 ? 1 : 0;
+            kf[i] = GzKeeperF((int)((r >> 14) % 3u) - 1, (int)((r >> 16) % 3u), 1, (int)((r >> 18) % 3u) == 2 ? 1 : 0);
+        }
+        for (int i = 0; i < np; ++i) { seed = seed * 1103515245u + 12345u; pat[i] = GzRespawnGroup((int)((seed >> 16) % 7u), (int)((seed >> 20) % 3u), 0); }
+        seed = seed * 1103515245u + 12345u; const float br = (float)((seed >> 16) % 40u);
+        seed = seed * 1103515245u + 12345u; const int dead = ((seed >> 16) % 19u) == 0 ? 1 : 0;
+        const int a = coopt2::MarkerPass(res, nr, br, pat, np, 50.0f, dead, kr, kp);
+        int total = -1;
+        const int b = gr::MarkerWhyTotal(res, nr, br, pat, np, 50.0f, dead, wr, wp, 0, 0, &total);
+        if (a != b) { Fail("gz-respawn keeper: MarkerWhyTotal picked " + I(b) + " where MarkerPass marked " + I(a)); return; }
+        int expect = 0;
+        if (dead == 0)
+        {
+            for (int i = 0; i < np; ++i) if (pat[i].counted != 0) expect += pat[i].living + (kp[i] != 0 ? pat[i].orig - pat[i].living : 0);
+            for (int i = 0; i < nr; ++i) if (res[i].counted != 0) expect += res[i].living + (kr[i] != 0 ? res[i].orig - res[i].living : 0);
+        }
+        if (total != expect) { Fail("gz-respawn keeper: MarkerWhyTotal's total " + I(total) + " is not MarkerPass's " + I(expect) + " (run " + I(run) + ")"); return; }
+        for (int i = 0; i < nr; ++i) al[i] = kr[i];
+        const int kp2 = gr::KeeperPass(res, kf, al, nr, br, dead, total, kw, 0);
+        int grown = total;
+        for (int i = 0; i < nr; ++i)
+        {
+            if (kr[i] != 0 && kw[i] != gr::kKpAlreadyPicked && dead == 0) { Fail("gz-respawn keeper: a marker pick is not alreadyPicked (run " + I(run) + ")"); return; }
+            if (kw[i] == gr::kKpPicked)
+            {
+                if (kf[i].trader != 1 || kf[i].leaderEntries <= 0 || kf[i].keeperLiving != 0 || kr[i] != 0 || dead != 0) { Fail("gz-respawn keeper: a pick against the rule (run " + I(run) + ")"); return; }
+                grown += gr::KeeperNeed(res[i]); ++keeperPicks;
+                if (grown > (int)br) { Fail("gz-respawn keeper: the keeper picks went over the town's budget (run " + I(run) + ")"); return; }
+            }
+            if (kw[i] == gr::kKpBudgetShort) ++keeperBudgetShort;
+            if (dead != 0 && kw[i] != gr::kKpTownDead) { Fail("gz-respawn keeper: a dead town's node is not townDead (run " + I(run) + ")"); return; }
+        }
+        (void)kp2;
+    }
+    if (keeperPicks == 0 || keeperBudgetShort == 0) Fail("gz-respawn keeper: the random lists never reached a keeper pick / budgetShort (" + I(keeperPicks) + "," + I(keeperBudgetShort) + ")");
+}
+void t_gz_respawn_keeper_refusals()
+{
+    namespace gr = gzrespawn;
+    int total = 0, room = 0;
+    coopt2::MarkIn g = GzRespawnGroup(4, 3, 0);
+    const gr::KeeperFacts dead = GzKeeperF(1, 1, 1, 0);
+    /* the town's budget: the keeper is dead, but the room is smaller than the need - not picked, said */
+    total = 20;
+    if (gr::KeeperOne(g, dead, 1, 0, 0, 20.5f, &total, &room) != gr::kKpBudgetShort || room != 0 || total != 20) Fail("gz-respawn keeper: no budget room is not budgetShort (room " + I(room) + ")");
+    if (gr::KeeperSayNotPicked(gr::kKpBudgetShort) != 1) Fail("gz-respawn keeper: a budget-short keeper case is not said");
+    coopt2::MarkIn g3 = GzRespawnGroup(6, 3, 0);   /* three missing, room 2 */
+    total = 20;
+    if (gr::KeeperOne(g3, dead, 1, 0, 0, 22.0f, &total, &room) != gr::kKpBudgetShort || room != 2) Fail("gz-respawn keeper: 3 missing with room 2 is not budgetShort");
+    total = 20;
+    if (gr::KeeperOne(g3, dead, 1, 0, 0, 23.0f, &total, &room) != gr::kKpPicked || total != 23) Fail("gz-respawn keeper: 3 missing with room 3 is not picked (or the total did not grow by 3)");
+    /* the town dead: nothing */
+    total = 0;
+    if (gr::KeeperOne(g, dead, 1, 1, 0, 99.0f, &total, &room) != gr::kKpTownDead) Fail("gz-respawn keeper: a dead town's group is not townDead");
+    coopt2::MarkIn one[1] = { g }; gr::KeeperFacts k1[1] = { dead }; unsigned char a1[1] = { 0 }, w1[1];
+    if (gr::KeeperPass(one, k1, a1, 1, 99.0f, 1, 0, w1, 0) != 0 || w1[0] != gr::kKpTownDead) Fail("gz-respawn keeper: KeeperPass picks in a dead town");
+    /* after the pick, the walk's refusals stand: sight (within kSightUnits), uniques, asleep, not held, a dead group - none queued */
+    coopt2::GroupFacts f; std::memset(&f, 0, sizeof(f));
+    f.marked = gr::WalkPicked(0, 0, 1); f.living = 3; f.awake = 1; f.homeTown = 1; f.held = 1;
+    coopt2::GroupFacts s = f; s.seen = 1;
+    if (coopt2::GroupVerdict(s, 0) != coopt2::kSeen) Fail("gz-respawn keeper: a keeper pick seen by a player is not refused (seen)");
+    if (coopt2::IsDeferral(coopt2::kSeen) != 1) Fail("gz-respawn keeper: a seen keeper pick is not owed for later");
+    s = f; s.uniqueAlive = 1;
+    if (coopt2::GroupVerdict(s, 0) != coopt2::kUniqueAlive) Fail("gz-respawn keeper: a keeper pick with a living unique is not refused");
+    s = f; s.recipeUnique = 1;
+    if (coopt2::GroupVerdict(s, 0) != coopt2::kUniqueUnknown) Fail("gz-respawn keeper: a keeper pick whose recipe can make a unique is not refused");
+    s = f; s.held = 0;
+    if (coopt2::GroupVerdict(s, 0) != coopt2::kNotHeld) Fail("gz-respawn keeper: a keeper pick outside the held area is not refused");
+    s = f; s.dead = 1;
+    if (coopt2::GroupVerdict(s, 0) != coopt2::kDead) Fail("gz-respawn keeper: a keeper pick of a declared-dead group is not refused");
+    s = f; s.awake = 0;
+    if (coopt2::GroupVerdict(s, 0) != coopt2::kAsleep) Fail("gz-respawn keeper: an asleep keeper pick is not kAsleep");
+    /* the sight test itself (towngen.cpp T2Seen over a member's position): a player within kSightUnits sees the group, one beyond does not */
+    if (!(coopt2::kSightUnits == 5000.0f)) Fail("gz-respawn keeper: the sight distance is not 5000 units");
+    const float plx[1] = { 0.0f }, plz[1] = { 0.0f }, nearX[1] = { 4999.0f }, farX[1] = { 5001.0f }, mz[1] = { 0.0f };
+    if (coopt2::WithinAny(plx, plz, 1, nearX, mz, 1, coopt2::kSightUnits) == 0) Fail("gz-respawn keeper: a member 4999 units from a player is not seen");
+    if (coopt2::WithinAny(plx, plz, 1, farX, mz, 1, coopt2::kSightUnits) != 0) Fail("gz-respawn keeper: a member 5001 units from a player is seen");
+}
+void t_gz_respawn_keeper_off_list()
+{
+    namespace gr = gzrespawn;
+    /* a trader group whose keeper is dead, home here, on neither list: said (cannot be rebuilt) */
+    if (gr::OffListKeeperLost(1, 0, GzKeeperF(1, 1, 1, 0)) != 1) Fail("gz-respawn keeper: an off-list trader group with its keeper dead is not found");
+    /* on a list (the walk decides), another home, keeper alive, not a trader, no leader entry, asleep or unread: not this case */
+    if (gr::OffListKeeperLost(1, 1, GzKeeperF(1, 1, 1, 0)) != 0) Fail("gz-respawn keeper: a group on the lists is taken as off-list");
+    if (gr::OffListKeeperLost(0, 0, GzKeeperF(1, 1, 1, 0)) != 0) Fail("gz-respawn keeper: another town's group is taken as off-list");
+    if (gr::OffListKeeperLost(1, 0, GzKeeperF(1, 1, 1, 2)) != 0) Fail("gz-respawn keeper: an off-list group with its keeper alive is found");
+    if (gr::OffListKeeperLost(1, 0, GzKeeperF(0, 1, 1, 0)) != 0) Fail("gz-respawn keeper: an off-list non-trader group is found");
+    if (gr::OffListKeeperLost(1, 0, GzKeeperF(1, 0, 1, 0)) != 0) Fail("gz-respawn keeper: an off-list group with no leader entry is found");
+    if (gr::OffListKeeperLost(1, 0, GzKeeperF(1, 1, 0, 0)) != 0) Fail("gz-respawn keeper: an asleep off-list group is found");
+    if (gr::OffListKeeperLost(1, 0, gr::KeeperFactsNone()) != 0) Fail("gz-respawn keeper: an unread off-list group is found");
+}
+}   /* namespace suite */

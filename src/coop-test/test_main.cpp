@@ -55941,6 +55941,15 @@ const TestRow kTests[] =
     , { "gz_theft_thief_side", t_gz_theft_thief_side }   /* gz-theft: the thief's game leaves the roll to the box's writer */
     , { "gz_theft_roll_entry", t_gz_theft_roll_entry }   /* gz-theft: the roll's entry, its prologue, the slot check */
     , { "gz_theft_wiring", t_gz_theft_wiring }   /* gz-theft: the plugin's wiring */
+    , { "gz_respawn_share_need", t_gz_respawn_share_need }   /* gz-respawn: the 60% share's missing count */
+    , { "gz_respawn_barman_case", t_gz_respawn_barman_case }   /* gz-respawn: the report's bar squad, and each reason */
+    , { "gz_respawn_matches_marker", t_gz_respawn_matches_marker }   /* gz-respawn: the explanation picks exactly what the marker picks */
+    , { "gz_respawn_wiring", t_gz_respawn_wiring }   /* gz-respawn: the plugin's wiring */
+    , { "gz_respawn_keeper_barman", t_gz_respawn_keeper_barman }   /* gz-respawn keeper rule: the barman case is picked */
+    , { "gz_respawn_keeper_lives", t_gz_respawn_keeper_lives }   /* gz-respawn keeper rule: a living keeper's group is not */
+    , { "gz_respawn_keeper_non_trader", t_gz_respawn_keeper_non_trader }   /* gz-respawn keeper rule: a non-trader group is unchanged */
+    , { "gz_respawn_keeper_refusals", t_gz_respawn_keeper_refusals }   /* gz-respawn keeper rule: budget and sight refusals still apply */
+    , { "gz_respawn_keeper_off_list", t_gz_respawn_keeper_off_list }   /* gz-respawn keeper rule: the off-list case */
 };
 
 }   /* namespace suite */

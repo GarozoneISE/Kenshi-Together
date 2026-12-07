@@ -2153,6 +2153,15 @@ void t_gz_theft_outcome();          /* gz-theft: caught = refused, not caught = 
 void t_gz_theft_thief_side();       /* gz-theft: the thief's game skips its roll only against a box another game writes */
 void t_gz_theft_roll_entry();       /* gz-theft: the roll's entry from TheftCaughtEv2FRet in both builds, its prologue and the slot check */
 void t_gz_theft_wiring();           /* gz-theft: items.cpp source text - the judge in the box TAKE, the thief-side detour, the report */
+void t_gz_respawn_share_need();     /* gz-respawn: the missing count the marker's 60% share needs, as MarkOne's own compare (gzrespawn.h) */
+void t_gz_respawn_barman_case();    /* gz-respawn: a barman of four dead in a non-regenerating bar squad is not picked, and said; each reason */
+void t_gz_respawn_matches_marker(); /* gz-respawn: MarkerWhy picks exactly MarkerPass's nodes over many lists; the room follows the running total */
+void t_gz_respawn_wiring();         /* gz-respawn: towngen.cpp source text - the walk's line, `townres show` and the keeper rule's wiring */
+void t_gz_respawn_keeper_barman();      /* gz-respawn keeper rule: the bar squad whose barman died is picked, from the marker's total */
+void t_gz_respawn_keeper_lives();       /* gz-respawn keeper rule: a trader group whose keeper lives is not picked; asleep / unread */
+void t_gz_respawn_keeper_non_trader();  /* gz-respawn keeper rule: a non-trader group is unchanged; the marker's picks unchanged over many lists */
+void t_gz_respawn_keeper_refusals();    /* gz-respawn keeper rule: the budget and dead-town refusals; sight, uniques, held after the pick */
+void t_gz_respawn_keeper_off_list();    /* gz-respawn keeper rule: a trader group off the town's lists with its keeper dead is found (and said) */
 
 }   /* namespace suite */
 

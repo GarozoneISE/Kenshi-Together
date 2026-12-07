@@ -1607,6 +1607,22 @@ int WsTemplateIsUnique(void* gd)
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
+// gz-respawn (2026-12-07): the squad template's own bool field "is trader" - the one ActivePlatoon::getIsTrader 0x387820 reads
+// (Platoon+0x108 -> boolFields; items.cpp ItSquadIsTraderPod reads it the same way). Walked as WsTemplateIsUnique walks "unique":
+// nothing inserted, a missing key is not a trader (the engine's answer). MAIN THREAD (towngen.cpp's keeper rule). No std::string
+// here (C2712).
+int WsTemplateIsTrader(void* gd)
+{
+    if (!WsPlaus(gd)) return -1;
+    __try
+    {
+        const GameHashMap<std::string, bool>::type& m = ((::GameData*)gd)->boolFields;
+        for (GameHashMap<std::string, bool>::type::const_iterator it = m.begin(); it != m.end(); ++it)
+            if (it->first.size() == 9 && std::memcmp(it->first.c_str(), "is trader", 9) == 0) return it->second ? 1 : 0;
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
 // MAIN THREAD. The lookup is 0x591720's own (decomp_591720): the hash of the key pointer, the bucket walk (count +0x20,
 // bucket count +0x18, buckets +0x38; node: next +0, hash +8, key +0x10), and on a hit find_or_insert 0x3498F0 - which then
 // finds, never inserts - for the entry. 1 and *node when the table has an entry, 0 when it has none (or there is no table),

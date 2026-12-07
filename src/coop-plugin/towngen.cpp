@@ -28,6 +28,7 @@
 #include "../common/raidcamprec.h"   /* T-1555 (F2386 design A): one raid campaign as one world-server record - the claim at the start, the writes at each change */
 #include "../common/townverwire.h"   /* TvKey: the placed-town key - a raid campaign record's target key for a town no player owns */
 #include "../common/townrebuild.h"   /* towns2: the game's marker rule, the 5-day timer, the version wait, the sight test and the group verdict - the SAME header the offline suite compiles */
+#include "../common/gzrespawn.h"   /* gz-respawn: why the marker did not pick a group with people missing (the same pass, explained) - the SAME header the offline suite compiles */
 #include "worldstate.h"                /* towns2: WorldStateGeneration - a named character's state changed */
 #include "townver.h"                   /* towns2: TownVerAskOthers - the engine's own version test (T-640 D1) */
 #include "game/hand.h"   /* towns2: hand::getSquad / hand::asBuilding */
@@ -2726,8 +2727,8 @@ const int kT2DevBuild = 0;
 #endif
 enum { kT2xGone = 0, kT2xFault, kT2xNotHolder, kT2xNoFactionTurn, kT2xNoAddr, kT2xStepFault, kT2xRebuildNotSeen, kT2xQueueFull, kT2xN };
 const char* const kT2xName[kT2xN] = { "gone", "readFault", "notHolder", "noFactionTurn", "noAddr", "stepFault", "rebuildNotSeen", "queueFull" };
-struct T2Q { unsigned char h[kT2HandBytes]; std::string town; std::string list; std::string wid; int idx; int orig; int living; int nosight; DWORD at; std::string tid; int sx; int sy; float tx; float tz; };   /* T-4: tid = the town's clock record id, sx / sy its area square */
-struct T2V { unsigned char h[kT2HandBytes]; std::string town; std::string list; std::string wid; int idx; int origBefore; int livingBefore; DWORD at; };
+struct T2Q { unsigned char h[kT2HandBytes]; std::string town; std::string list; std::string wid; int idx; int orig; int living; int nosight; DWORD at; std::string tid; int sx; int sy; float tx; float tz; int keeper; };   /* T-4: tid = the town's clock record id, sx / sy its area square; keeper: gz-respawn, picked by the keeper rule */
+struct T2V { unsigned char h[kT2HandBytes]; std::string town; std::string list; std::string wid; int idx; int origBefore; int livingBefore; DWORD at; int keeper; };
 std::vector<T2Q> g_t2Queue;                 /* MAIN THREAD: groups to rebuild, by a copy of their hand */
 std::vector<T2V> g_t2Verify;                /* MAIN THREAD: groups slept and woken, watched until the rebuild is seen */
 /* T-4 (owner rule 1560): THE TOWN'S 5-DAY CLOCK IS ONE WORLD-SERVER RECORD, towntime.<sx>.<sy>.<sid> (src/common/towntime.h). MAIN
@@ -2887,6 +2888,7 @@ long long g_t2Skip[kT2xN];
 long long g_t2NotRun = 0, g_t2NotRunOwed = 0, g_t2NotRunMarkedKept = 0, g_t2KillNotRun = 0, g_t2ActNotRun = 0, g_t2NoVerdict = 0, g_t2ByteDisagree = 0, g_t2ByteDisagreeTowns = 0;   /* T-4 design (d) */
 long long g_t2VaAsked = 0, g_t2VaWould = 0, g_t2VaWalked = 0, g_t2VaFault = 0, g_t2VaLines = 0;   /* T-640 D1: versionAsk[asked,wouldSwitch,walked,fault] and its own line count */
 const long long kT2VaLineCap = 40;
+long long g_gzKpPicked = 0, g_gzKpQueued = 0, g_gzKpAsked = 0, g_gzKpRebuilt = 0, g_gzKpBack = 0, g_gzKpBudgetShort = 0, g_gzKpUnread = 0, g_gzKpOffList = 0;   /* gz-respawn keeper rule: gzKeeper[picked,queued,asked,rebuilt,keeperBack,budgetShort,unread,offList] */
 long long g_t2DeadKept = 0;   /* T-4 fold 1 (LOW-2): owed / marked ids a dead town's walk kept (not resident groups this game runs) */
 long long g_t2DeadCleared = 0, g_t2DeadReSet = 0, g_t2DeadClearFault = 0, g_t2DeadNoIntact = 0, g_t2DeadRunsNone = 0;   /* T-1341: the engine's dead mark cleared here / found set again / the write faulted / kept (no intact resident group) / kept (no resident group run here) */
 std::set<std::string> g_t2DeadClearedTowns;   /* T-1341: towns whose dead mark this game cleared (the re-set watch; cleared at the world teardown) */
@@ -3298,11 +3300,262 @@ static std::string T2RecipeWhy(const T2Recipe& r)
            + " notMadeHere=" + N((long long)r.open) + " subSquads=" + N((long long)r.subs) + " subRead=" + N((long long)r.subRead) + " subNested=" + N((long long)r.subNested)
            + (r.subStep != coopt2::kRecipeRead ? " subStep=" + N((long long)r.subStep) + "(" + coopt2::RecipeStepName(r.subStep) + ")" : std::string());
 }
+/* gz-respawn (2026-12-07, src/common/gzrespawn.h): A GROUP WITH PEOPLE MISSING THAT THE MARKER DID NOT PICK, SAID. The report "the
+   barmen still have not respawned": each bar squad lost only its leader (the barman), its guards live, and its recipe does not
+   regenerate - the game's marker rebuilds such a group only once 60% of it is missing with room in the town's budget, and the walk
+   said nothing about a group it did not pick. Now the 5-day walk says why, once per group per period (the clock's `said` set; every
+   time for a walk with no clock). Read only: the picks, the budget and the period are the marker's (coopt2::MarkerPass). MAIN THREAD */
+static std::string GzRespawnText(const T2Grp& G, int why, int room)
+{
+    return "not picked (" + std::string(gzrespawn::WhyName(why)) + "): " + N((long long)(G.orig - G.f.living)) + " missing - the game's marker picks it once "
+           + N((long long)gzrespawn::ShareNeed(G.orig)) + " of its " + N((long long)G.orig) + " are missing (60%) and the town's budget has room for them (room now "
+           + N((long long)room) + "); regenerates=" + N((long long)G.f.regenerates) + " mark=" + N((long long)G.mark) + " (gz-respawn: the rule is the game's own, 0x929150)";
+}
+static void GzRespawnSay(TtTown* T, const std::string& tn, const std::string& list, int idx, const T2Grp& G, int why, int room)
+{
+    if (gzrespawn::SayNotPicked(why, G.mark == 1 ? 1 : 0) == 0) return;
+    const std::string wid = T2Wid(G.platoon);
+    if (T != 0 && !T->said.insert(std::make_pair(wid + "|gzNotPicked", 1)).second) return;
+    T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, GzRespawnText(G, why, room)));
+}
+/* gz-respawn KEEPER RULE (owner decision 2026-12-07 - NOT the game's rule; gzrespawn.h KeeperOne): a resident trader group (its squad
+   template's "is trader") none of whose living members is made from its template's "leader" entries has lost its keeper (the barman,
+   the shop keeper) even if its guards live; the 5-day walk picks it too, after the marker and from the marker's final budget total,
+   and it is rebuilt whole by the same sleep-and-wake as every pick (Towns2Act). The readers below get the rule's facts. */
+const int kGzLeaders = 16, kGzMembers = 256;
+static bool GzPtrOk(const void* p) { return p != 0 && (uintptr_t)p > 0x10000 && (uintptr_t)p < 0x00007FFFFFFFFFFFull; }
+/* The squad template's "leader" list entries (gzrespawn::IsLeaderList), each the resolved record (entry +0x38) or 0 with its
+   stringID (entry +0x10) copied into sid - T2TplPod's walk, for that one list. Returns a coopt2::RecipeStep. MAIN THREAD */
+static int GzLeaderTplsPod(const char* tpl, void** ptr, char (*sid)[kT2SidChars], int cap, int* n)
+{
+    *n = 0;
+    if (tpl == 0) return coopt2::kRecipeNoTemplate;
+    __try
+    {
+        const char* m = tpl + 0x2B8;
+        if (*(const unsigned long long*)(m + 0x20) == 0) return coopt2::kRecipeRead;
+        const char* node = *(const char* const*)(*(const char* const*)(m + 0x38) + *(const long long*)(m + 0x18) * 8);
+        for (int guard = 0; node != 0 && guard < 4096; ++guard, node = *(const char* const*)node)
+        {
+            const char* s = node + 0x10;
+            const unsigned long long len = *(const unsigned long long*)(s + 0x10), sc = *(const unsigned long long*)(s + 0x18);
+            const char* txt = (sc > 15) ? *(const char* const*)s : s;
+            if (gzrespawn::IsLeaderList(txt, len) == 0) continue;
+            const char* b = *(const char* const*)(node + 0x38);
+            const char* e = *(const char* const*)(node + 0x40);
+            if (e < b || ((e - b) % 0x40) != 0) return coopt2::kRecipeFault;
+            for (const char* el = b; el < e; el += 0x40)
+            {
+                if (*n >= cap) return coopt2::kRecipeOverCap;
+                ptr[*n] = *(void* const*)(el + 0x38);
+                sid[*n][0] = 0;
+                if (ptr[*n] == 0)
+                {
+                    const char* es = el + 0x10;
+                    const unsigned long long el2 = *(const unsigned long long*)(es + 0x10), ec = *(const unsigned long long*)(es + 0x18);
+                    if (el2 >= (unsigned long long)kT2SidChars) return coopt2::kRecipeLongSid;
+                    const char* et = (ec > 15) ? *(const char* const*)es : es;
+                    std::memcpy(sid[*n], et, (size_t)el2);
+                    sid[*n][el2] = 0;
+                }
+                ++*n;
+            }
+        }
+        return coopt2::kRecipeRead;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return coopt2::kRecipeFault; }
+}
+/* The group's squad template (Platoon+0x108), whether it is awake (Platoon+0x1D8 -> +0xF0), and, awake, the own template
+   (Character+0x40, the record Character::isUnique reads) of each living member. 1 read, 3 an implausible member list, 0 fault. MAIN THREAD */
+static int GzGroupTplsPod(void* platoon, void** tpl, int* awake, void** mt, int cap, int* n)
+{
+    *tpl = 0; *awake = 0; *n = 0;
+    __try
+    {
+        const char* P = (const char*)platoon;
+        *tpl = *(void* const*)(P + 0x108);
+        const char* ap = *(const char* const*)(P + 0x1D8);
+        if (ap == 0 || *(const unsigned char*)(ap + 0xF0) == 0) return 1;
+        *awake = 1;
+        const unsigned cnt = *(const unsigned*)(ap + 0x58);
+        ::Character* const* mem = *(::Character* const* const*)(ap + 0x60);
+        if (cnt > 512 || (cnt != 0 && mem == 0)) return 3;
+        for (unsigned i = 0; i < cnt; ++i)
+        {
+            ::Character* c = mem[i];
+            if (c == 0 || c->hasDied()) continue;
+            if (*n >= cap) return 3;
+            mt[*n] = *(void* const*)((const char*)c + 0x40);
+            ++*n;
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* The rule's facts of one group (gzrespawn::KeeperFacts; -1 = not read): its template's "is trader"; for a trader, its "leader"
+   entries that resolve (by record, else by stringID); for an awake one, how many living members are made from one of them. MAIN THREAD */
+static void GzKeeperFacts(void* platoon, gzrespawn::KeeperFacts* k)
+{
+    static void* lp[kGzLeaders];
+    static char ls[kGzLeaders][kT2SidChars];
+    static void* mt[kGzMembers];
+    *k = gzrespawn::KeeperFactsNone();
+    if (platoon == 0) return;
+    void* tpl = 0; int awake = 0, nm = 0;
+    const int g = GzGroupTplsPod(platoon, &tpl, &awake, mt, kGzMembers, &nm);
+    if (g == 0 || tpl == 0) return;
+    k->trader = coop::WsTemplateIsTrader(tpl);
+    if (k->trader != 1) return;
+    int nl = 0;
+    if (GzLeaderTplsPod((const char*)tpl, lp, ls, kGzLeaders, &nl) != coopt2::kRecipeRead) return;
+    int resolved = 0;
+    for (int i = 0; i < nl; ++i) { if (lp[i] == 0 && ls[i][0] != 0) lp[i] = coop::WsTemplateBySid(ls[i]); if (lp[i] != 0) ++resolved; }
+    k->leaderEntries = (nl > 0 && resolved == 0) ? -1 : resolved;   /* entries none of which resolves: not read */
+    if (k->leaderEntries <= 0) return;
+    k->awake = awake;
+    if (awake == 0 || g != 1) return;
+    int lives = 0;
+    for (int j = 0; j < nm; ++j)
+        for (int i = 0; i < nl; ++i) if (lp[i] != 0 && mt[j] == lp[i]) { ++lives; break; }
+    k->keeperLiving = lives;
+}
+static std::string GzKeeperFactsText(const gzrespawn::KeeperFacts& k)
+{
+    return "trader=" + N((long long)k.trader) + " leaderEntries=" + N((long long)k.leaderEntries) + " awake=" + N((long long)k.awake) + " keeperLiving=" + N((long long)k.keeperLiving);
+}
+/* The rule's line for a resident group it did not pick, when worth saying (gzrespawn::KeeperSayNotPicked): its keeper is dead but
+   the budget has no room, or its facts could not be read. Once per group per period (the clock's `said` set). MAIN THREAD */
+static void GzKeeperSay(TtTown* T, const std::string& tn, int idx, const T2Grp& G, int why, int room, int need, const gzrespawn::KeeperFacts& k)
+{
+    if (gzrespawn::KeeperSayNotPicked(why) == 0) return;
+    const std::string wid = T2Wid(G.platoon);
+    if (T != 0 && !T->said.insert(std::make_pair(wid + "|gzKeeperNot", 1)).second) return;
+    if (why == gzrespawn::kKpBudgetShort) ++g_gzKpBudgetShort; else ++g_gzKpUnread;
+    T2Line(T2GroupLine(tn, "resident", idx, wid, G.f.living, G.orig, "keeper rule (gz-respawn): not picked (" + std::string(gzrespawn::KeeperWhyName(why)) + "): "
+           + (why == gzrespawn::kKpBudgetShort ? "the trader group's keeper is dead, but the town's budget has room for " + N((long long)room) + " and it needs " + N((long long)need)
+                                              : std::string("its keeper cannot be told"))
+           + " (" + GzKeeperFactsText(k) + ")"));
+}
+/* gz-respawn, THE OFF-LIST CASE: every faction's AWAKE groups (Faction+0x218 Platoon* array, count +0x210 - handoff.cpp
+   FactionActiveListPod's read) whose home town (Ownerships+0x30) is `town`, up to cap into out (*n counts them all). 1 read, 0 the
+   faction directory could not be read. MAIN THREAD */
+static int GzHomeGroupsPod(void* town, void** out, int cap, int* n)
+{
+    *n = 0;
+    ::GameWorld* gw = coop::GameWorldPtr();
+    if (!GzPtrOk(gw)) return 0;
+    const lektor<Faction*>* all = 0;
+    __try { if (GzPtrOk(gw->factionDirectory)) all = gw->factionDirectory->allFactions(); } __except (EXCEPTION_EXECUTE_HANDLER) { all = 0; }
+    if (!GzPtrOk(all)) return 0;
+    __try
+    {
+        const unsigned nf = *(const unsigned*)((const char*)all + 0x08);
+        Faction* const* d = *(Faction* const* const*)((const char*)all + 0x10);
+        for (unsigned f = 0; f < nf && f < 4096; ++f)
+        {
+            const char* F = (const char*)d[f];
+            if (!GzPtrOk(F)) continue;
+            const unsigned cnt = *(const unsigned*)(F + 0x210);
+            void* const* items = *(void* const* const*)(F + 0x218);
+            if (cnt > 4096 || (cnt != 0 && !GzPtrOk(items))) continue;
+            for (unsigned i = 0; i < cnt; ++i)
+            {
+                const char* p = (const char*)items[i];
+                if (!GzPtrOk(p) || *(void* const*)(p + 0x148 + 0x30) != town) continue;
+                if (*n < cap) out[*n] = (void*)p;
+                ++*n;
+            }
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* The group's declared-dead byte (Platoon+0x1F0): 1 / 0, -1 unreadable */
+static int GzDeadPod(void* platoon)
+{
+    __try { return *((const unsigned char*)platoon + 0x1F0) != 0 ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* gz-respawn, THE OFF-LIST CASE (gzrespawn::OffListKeeperLost): the engine may take a group out of its town's lists when its leader
+   dies; the walk reads only the lists. So each walk also looks at the awake groups whose home is this town and that are on neither
+   list (onList: the platoons of both lists, n of them): a trader group among them whose keeper is dead is NOT rebuilt - the engine
+   no longer counts it as the town's - and a line says so, once per group per period (counted offList). An ASLEEP group off the
+   lists is not on any faction's awake list and is not seen; nor is one whose home town the engine also cleared. MAIN THREAD */
+static void GzOffListScan(void* town, const std::string& tn, void* const* onList, int n, TtTown* T)
+{
+    static void* hg[kT2Nodes];
+    int nh = 0;
+    if (GzHomeGroupsPod(town, hg, kT2Nodes, &nh) != 1) return;
+    for (int j = 0; j < nh && j < kT2Nodes; ++j)
+    {
+        int on = 0;
+        for (int i = 0; i < n && on == 0; ++i) if (onList[i] == hg[j]) on = 1;
+        if (on != 0) continue;
+        gzrespawn::KeeperFacts kf; GzKeeperFacts(hg[j], &kf);
+        if (gzrespawn::OffListKeeperLost(1, 0, kf) == 0) continue;
+        const std::string ow = T2Wid(hg[j]);
+        if (T != 0 && !T->said.insert(std::make_pair(ow + "|gzKeeperOffList", 1)).second) continue;
+        ++g_gzKpOffList;
+        T2Line("[TOWNS2] town '" + tn + "' id=" + ow + " -> keeper rule (gz-respawn): cannot rebuild - a trader group whose keeper is dead has this town as its home but is on neither of the town's lists"
+               " (the engine no longer counts it as the town's: its budget and rebuild are not the walk's to decide); dead=" + N((long long)GzDeadPod(hg[j])) + " " + GzKeeperFactsText(kf));
+    }
+}
+/* gz-respawn, TEST ONLY (`townres show <town>`): every group with people missing in both lists, and why the marker would or would not
+   pick it now - the walk's own reads and pass, nothing written. MAIN THREAD, holder only (the caller). */
+static void GzRespawnShow(void* town, const std::string& tn)
+{
+    static unsigned char hr[kT2Nodes][kT2HandBytes], hp[kT2Nodes][kT2HandBytes];   /* main thread only */
+    static coopt2::MarkIn mr[kT2Nodes], mp[kT2Nodes];
+    static unsigned char wr[kT2Nodes], wp[kT2Nodes];
+    static int rr[kT2Nodes], rp[kT2Nodes];
+    static gzrespawn::KeeperFacts kf[kT2Nodes];   /* the keeper rule, as the walk runs it */
+    static unsigned char alr[kT2Nodes], kw[kT2Nodes];
+    static int kroom[kT2Nodes];
+    int nr = 0, np = 0, active = 0, dead = 0; float br = 0.0f, bp = 0.0f;
+    if (T2NodesPod(town, 1, hr, kT2Nodes, &nr, &br) != 1 || T2NodesPod(town, 2, hp, kT2Nodes, &np, &bp) != 1 || nr > kT2Nodes || np > kT2Nodes || T2TownFlagsPod(town, &active, &dead) == 0)
+    { T2Line("[TOWNS2] show: town '" + tn + "' - gz-respawn: its lists or flags could not be read (TEST)"); return; }
+    T2Grp G;
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < (k == 0 ? nr : np); ++i)
+        {
+            coopt2::MarkIn& m = (k == 0) ? mr[i] : mp[i];
+            std::memset(&m, 0, sizeof(m));
+            if (k == 0) { kf[i] = gzrespawn::KeeperFactsNone(); alr[i] = 0; }
+            T2GroupPod(k == 0 ? hr[i] : hp[i], &G);
+            if (G.ok != 1) continue;
+            m.counted = 1; m.whole = (G.sepType == coopt2::kNullItemType) ? 1 : 0; m.canRefresh = G.canRefresh != 0 ? 1 : 0;
+            m.regenerates = G.f.regenerates; m.orig = G.orig; m.living = G.f.living;
+            if (k == 0) { alr[i] = (G.mark == 1) ? 1 : 0; if (dead == 0 && alr[i] == 0 && m.whole != 0 && m.canRefresh != 0) GzKeeperFacts(G.platoon, &kf[i]); }
+        }
+    int total = 0;
+    const int picked = gzrespawn::MarkerWhyTotal(mr, nr, br, mp, np, bp, dead, wr, wp, rr, rp, &total);
+    for (int i = 0; i < nr; ++i) if (wr[i] == gzrespawn::kPicked) alr[i] = 1;
+    const int keepers = gzrespawn::KeeperPass(mr, kf, alr, nr, br, dead, total, kw, kroom);
+    int said = 0;
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < (k == 0 ? nr : np); ++i)
+        {
+            const coopt2::MarkIn& m = (k == 0) ? mr[i] : mp[i];
+            if (m.counted == 0 || m.orig - m.living <= 0) continue;
+            T2GroupPod(k == 0 ? hr[i] : hp[i], &G);
+            if (G.ok != 1) continue;
+            const int why = (k == 0) ? wr[i] : wp[i], room = (k == 0) ? rr[i] : rp[i];
+            ++said;
+            const std::string keeper = (k == 0 && (kf[i].trader == 1 || kw[i] == gzrespawn::kKpUnread))
+                ? " | keeper rule: " + std::string(kw[i] == gzrespawn::kKpPicked ? "would be picked now" : gzrespawn::KeeperWhyName(kw[i])) + " (" + GzKeeperFactsText(kf[i]) + " room=" + N((long long)kroom[i]) + ")"
+                : std::string();
+            T2Line(T2GroupLine(tn, k == 0 ? "resident" : "patrol", i, T2Wid(G.platoon), G.f.living, G.orig,
+                               (why == gzrespawn::kPicked ? std::string("would be picked now") : GzRespawnText(G, why, room)) + keeper + " awake=" + N((long long)G.f.awake) + " dead=" + N((long long)G.f.dead) + " (TEST)"));
+        }
+    T2Line("[TOWNS2] show: town '" + tn + "' gz-respawn: " + N((long long)said) + " group(s) with people missing, " + N((long long)picked) + " the marker would pick now, " + N((long long)keepers) + " the keeper rule would; town dead=" + N((long long)dead)
+           + " budget[residents,patrols]=" + N((long long)br) + "," + N((long long)bp) + " (TEST)");
+}
 /* TEST ONLY (`townres show <town>`): per list, how many groups there are, how many are awake, and how many of the awake the
    kill lever can take (whole, not a slave group, not declared dead, no living unique, player or carried member).
    MAIN THREAD, holder only (the caller). */
 static void T2Show(void* town, const std::string& tn)
 {
+    GzRespawnShow(town, tn);   /* gz-respawn: every group with people missing, and why the marker would or would not pick it now */
     static unsigned char hs[kT2Nodes][kT2HandBytes];   /* main thread only */
     std::string s = "[TOWNS2] show: town '" + tn + "'";
     for (int type = 1; type <= 2; ++type)
@@ -3396,6 +3649,10 @@ static void T2Walk(void* town, const std::string& tn, const float* tp, int nosig
     }
     static coopt2::MarkIn mr[kT2Nodes], mp[kT2Nodes];
     static unsigned char kr[kT2Nodes], kp[kT2Nodes];
+    static gzrespawn::KeeperFacts gzKf[kT2Nodes];   /* gz-respawn keeper rule: each resident group's facts, */
+    static unsigned char gzMk[kT2Nodes];            /* its engine mark (Platoon+0x118 == 1), */
+    static void* gzOn[2 * kT2Nodes];                /* and the platoons of both lists (the off-list scan) */
+    std::memset(gzOn, 0, sizeof(gzOn));
     T2Grp G;
     for (int k = 0; k < 2; ++k)
     {
@@ -3405,6 +3662,8 @@ static void T2Walk(void* town, const std::string& tn, const float* tp, int nosig
             T2GroupPod(k == 0 ? hr[i] : hp[i], &G);
             coopt2::MarkIn& m = (k == 0) ? mr[i] : mp[i];
             std::memset(&m, 0, sizeof(m));
+            gzOn[k * kT2Nodes + i] = (G.ok == 1) ? G.platoon : 0;
+            if (k == 0) { gzKf[i] = gzrespawn::KeeperFactsNone(); gzMk[i] = 0; }
             if (G.ok == 0 || G.ok == 3)
             {
                 ++g_t2Skip[kT2xFault]; ++g_t2WalkFault;
@@ -3415,9 +3674,22 @@ static void T2Walk(void* town, const std::string& tn, const float* tp, int nosig
             if (G.ok != 1) continue;   /* a handle that no longer resolves: the marker skips it too */
             m.counted = 1; m.whole = (G.sepType == coopt2::kNullItemType) ? 1 : 0; m.canRefresh = G.canRefresh != 0 ? 1 : 0;
             m.regenerates = G.f.regenerates; m.orig = G.orig; m.living = G.f.living;
+            if (k == 0)
+            {   /* gz-respawn keeper rule: the facts are read only where the rule could pick (a whole non-slave group the engine has not marked, in a living town) */
+                gzMk[i] = (G.mark == 1) ? 1 : 0;
+                if (townDead == 0 && gzMk[i] == 0 && m.whole != 0 && m.canRefresh != 0) GzKeeperFacts(G.platoon, &gzKf[i]);
+            }
         }
     }
     coopt2::MarkerPass(mr, nr, br, mp, np, bp, townDead, kr, kp);   /* townDead: the check-up's own read of the town */
+    static unsigned char gzWr[kT2Nodes], gzWp[kT2Nodes];   /* gz-respawn: the same pass, explained (gzrespawn::MarkerWhy picks exactly MarkerPass's) */
+    static int gzRr[kT2Nodes], gzRp[kT2Nodes];
+    int gzTotal = 0;
+    gzrespawn::MarkerWhyTotal(mr, nr, br, mp, np, bp, townDead, gzWr, gzWp, gzRr, gzRp, &gzTotal);
+    static unsigned char gzAlr[kT2Nodes], gzKw[kT2Nodes];   /* gz-respawn KEEPER RULE: after the marker, from its final total - its picks unchanged */
+    static int gzKr[kT2Nodes];
+    for (int i = 0; i < nr; ++i) gzAlr[i] = (kr[i] != 0 || gzMk[i] != 0) ? 1 : 0;
+    gzrespawn::KeeperPass(mr, gzKf, gzAlr, nr, br, townDead, gzTotal, gzKw, gzKr);
     int livR = 0, livP = 0;
     for (int i = 0; i < nr; ++i) if (mr[i].counted != 0) livR += mr[i].living;
     for (int i = 0; i < np; ++i) if (mp[i].counted != 0) livP += mp[i].living;
@@ -3436,9 +3708,10 @@ static void T2Walk(void* town, const std::string& tn, const float* tp, int nosig
             if (m.counted == 0) { ++g_t2Skip[kT2xGone]; continue; }
             ++g_t2Groups;
             const int byMarker = (k == 0) ? kr[i] : kp[i];
+            const int byKeeper = (k == 0 && gzKw[i] == gzrespawn::kKpPicked) ? 1 : 0;   /* gz-respawn: picked by the keeper rule */
             T2GroupPod(k == 0 ? hr[i] : hp[i], &G);
             if (G.ok != 1) { ++g_t2Skip[G.ok == 2 ? kT2xGone : kT2xFault]; continue; }
-            G.f.marked = (byMarker != 0 || G.mark == 1) ? 1 : 0;
+            G.f.marked = gzrespawn::WalkPicked(byMarker, G.mark == 1 ? 1 : 0, byKeeper);
             if (T != 0)
             {   /* T-4 design (d): a group whose people this game does not run is OWED - NOT RUN HERE: never marked, queued or ended as final */
                 int ru = -1, ot = -1;
@@ -3492,8 +3765,14 @@ static void T2Walk(void* town, const std::string& tn, const float* tp, int nosig
                     if (G.f.marked == 0) { TtEnd(*T, towntime::kTtEndFinal, ow, 0); continue; }
                 }
             }
-            if (G.f.marked == 0) { ++g_t2Verdict[coopt2::kNotMarked]; continue; }
-            ++picked; ++g_t2Picked; if (byMarker != 0) ++g_t2PickedMarker; else ++g_t2PickedEngine;
+            if (G.f.marked == 0)
+            {
+                ++g_t2Verdict[coopt2::kNotMarked];
+                GzRespawnSay(T, tn, list, i, G, k == 0 ? gzWr[i] : gzWp[i], k == 0 ? gzRr[i] : gzRp[i]);   /* gz-respawn: why it was not picked */
+                if (k == 0) GzKeeperSay(T, tn, i, G, gzKw[i], gzKr[i], gzrespawn::KeeperNeed(m), gzKf[i]);   /* gz-respawn: the keeper rule's line */
+                continue;
+            }
+            ++picked; ++g_t2Picked; if (byMarker != 0) ++g_t2PickedMarker; else if (G.mark == 1) ++g_t2PickedEngine; else if (byKeeper != 0) ++g_gzKpPicked;
             const std::string wid = T2Wid(G.platoon);
             G.f.held = T2AllHeld(&G, tp);
             G.f.seen = T2Seen(npl, plx, plz, &G, peerSec);
@@ -3501,7 +3780,9 @@ static void T2Walk(void* town, const std::string& tn, const float* tp, int nosig
             G.f.recipeUnique = (rv == 1) ? 1 : 0; G.f.subSquads = (rv == 2) ? 1 : 0;
             const int v = coopt2::GroupVerdict(G.f, nosight);
             ++g_t2Verdict[v];
-            const std::string why = std::string(byMarker != 0 ? (G.orig - G.f.living > 0 && m.regenerates != 0 && k == 0 ? "picked by the marker rule (regenerates or 60%)" : "picked by the marker rule (60% within the budget)")
+            const bool keeperPick = (byMarker == 0 && G.mark != 1 && byKeeper != 0);   /* gz-respawn: the keeper rule's pick alone */
+            const std::string why = keeperPick ? "picked by the keeper rule (gz-respawn, the owner's rule: the trader group's keeper is dead; needs " + N((long long)gzrespawn::KeeperNeed(m)) + " of the town's budget, room was " + N((long long)gzKr[i]) + ")"
+                                  : std::string(byMarker != 0 ? (G.orig - G.f.living > 0 && m.regenerates != 0 && k == 0 ? "picked by the marker rule (regenerates or 60%)" : "picked by the marker rule (60% within the budget)")
                                                               : "already marked by the engine (its leader died)");
             if (v != coopt2::kQueue)
             {
@@ -3529,11 +3810,13 @@ static void T2Walk(void* town, const std::string& tn, const float* tp, int nosig
             std::memcpy(q.h, hh, kT2HandBytes);
             q.town = tn; q.list = list; q.wid = wid; q.idx = i; q.orig = G.orig; q.living = G.f.living; q.nosight = nosight; q.at = ::GetTickCount();
             q.tid = (T != 0) ? tid : std::string(); q.sx = sx; q.sy = sy; q.tx = tp[0]; q.tz = tp[2];
-            g_t2Queue.push_back(q); ++g_t2Queued;
+            q.keeper = keeperPick ? 1 : 0;
+            g_t2Queue.push_back(q); ++g_t2Queued; if (keeperPick) ++g_gzKpQueued;
             if (T != 0) towntime::TtWalkQueued(&T->w);   /* T-4: the walk ends when this group is committed or skipped (Towns2Act) */
             T2Line(T2GroupLine(tn, list, i, wid, G.f.living, G.orig, why + "; queued" + (nosight != 0 ? " (TEST nosight: the sight rule is ignored for this group)" : "")));
         }
     }
+    if (townDead == 0) GzOffListScan(town, tn, gzOn, 2 * kT2Nodes, T);   /* gz-respawn: a trader group off the town's lists whose keeper is dead - said, not rebuilt */
     if (T != 0 && T->w.period == 0)   /* T-4 owed walk: an owed group no longer in the town's lists leaves the owed list */
         for (size_t o = 0; o < T->k.r.owed.size(); ++o) if (towntime::TtOwedAt(owedSeen, T->k.r.owed[o]) < 0) TtEnd(*T, towntime::kTtEndFinal, T->k.r.owed[o], 0);
     if (T != 0)   /* T-4 fold 3: a marked group no longer in the town's lists leaves the marked list */
@@ -3854,6 +4137,7 @@ static void Towns2Act(void* faction)
                     ++g_t2Asked; ttEnd = towntime::kTtEndRebuilt;
                     res = "asked (rebuild mark set, slept and woken by the engine's own four calls; the rebuild runs in this faction's update)";
                     T2V w; std::memcpy(w.h, q.h, kT2HandBytes); w.town = q.town; w.list = q.list; w.wid = q.wid; w.idx = q.idx; w.origBefore = G.orig; w.livingBefore = G.f.living; w.at = nowMs;
+                    w.keeper = q.keeper; if (q.keeper != 0) { ++g_gzKpAsked; res += " - keeper rule (gz-respawn)"; }
                     g_t2Verify.push_back(w);
                 }
             }
@@ -3883,8 +4167,16 @@ static void Towns2Tick()
         if (G.ok == 1 && G.f.awake != 0 && G.mark == 0 && G.members > 0 && G.f.living > 0)
         {
             ++g_t2Rebuilt;
+            std::string kb;   /* gz-respawn: a keeper-rule rebuild says whether the keeper is back */
+            if (v.keeper != 0)
+            {
+                ++g_gzKpRebuilt;
+                gzrespawn::KeeperFacts kf; GzKeeperFacts(G.platoon, &kf);
+                if (kf.keeperLiving > 0) ++g_gzKpBack;
+                kb = std::string("; keeper rule (gz-respawn): ") + (kf.keeperLiving > 0 ? "the keeper is back" : "the keeper is NOT back") + " (" + GzKeeperFactsText(kf) + ")";
+            }
             T2Line(T2GroupLine(v.town, v.list, v.idx, v.wid, G.f.living, G.orig, "rebuilt (was " + N((long long)v.livingBefore) + "/" + N((long long)v.origBefore) + "; members=" + N((long long)G.members)
-                   + " after " + N((long long)(nowMs - v.at)) + " ms)"));
+                   + " after " + N((long long)(nowMs - v.at)) + " ms)" + kb));
             g_t2Verify.erase(g_t2Verify.begin() + i);
             continue;
         }
@@ -3922,7 +4214,9 @@ static void Towns2Report()
              + " linesDropped=" + N(g_t2LinesDropped) + " notRunHere[seen,owed,markedKept,kill,commit]=" + N(g_t2NotRun) + "," + N(g_t2NotRunOwed) + "," + N(g_t2NotRunMarkedKept) + "," + N(g_t2KillNotRun) + "," + N(g_t2ActNotRun)
              + " noVerdict=" + N(g_t2NoVerdict) + " byteDisagree=" + N(g_t2ByteDisagree) + " byteDisagreeTowns=" + N(g_t2ByteDisagreeTowns) + " deadKept=" + N(g_t2DeadKept)
              + " deadCleared=" + N(g_t2DeadCleared) + " deadReSet=" + N(g_t2DeadReSet) + " deadClearFault=" + N(g_t2DeadClearFault) + " deadKeptNoIntact=" + N(g_t2DeadNoIntact) + " deadKeptRunsNone=" + N(g_t2DeadRunsNone)
-             + " versionAsk[asked,wouldSwitch,walked,fault]=" + N(g_t2VaAsked) + "," + N(g_t2VaWould) + "," + N(g_t2VaWalked) + "," + N(g_t2VaFault));
+             + " versionAsk[asked,wouldSwitch,walked,fault]=" + N(g_t2VaAsked) + "," + N(g_t2VaWould) + "," + N(g_t2VaWalked) + "," + N(g_t2VaFault)
+             + " gzKeeper[picked,queued,asked,rebuilt,keeperBack,budgetShort,unread,offList]=" + N(g_gzKpPicked) + "," + N(g_gzKpQueued) + "," + N(g_gzKpAsked) + "," + N(g_gzKpRebuilt) + "," + N(g_gzKpBack)
+             + "," + N(g_gzKpBudgetShort) + "," + N(g_gzKpUnread) + "," + N(g_gzKpOffList));
     DebugLog("[TOWNTIME] REPORT records=" + N((long long)g_tt.size()) + " arrived=" + N(g_ttArrived) + " taken=" + N(g_ttTaken) + " older=" + N(g_ttOlder) + " bad=" + N(g_ttBad)
              + " seeded=" + N(g_ttSeeded) + " written=" + N(g_ttWritten) + " echoed=" + N(g_ttEchoed) + " notSent=" + N(g_ttNotSent) + " refused=" + N(g_ttRefused)
              + " periodWalks=" + N(g_ttFinished) + " owedWalks=" + N(g_ttOwedWalks) + " notWalked=" + N(g_ttNotWalked) + " asleepMarked=" + N(g_ttAsleepMarked)

@@ -35,6 +35,7 @@ namespace coop {
 void InstallWorldState();     // preload, main thread: the FIVE hooks (declareDead, uniqueStateUpdate, the squad-unload writer, the shared setter, and the respawn clear)
 void WorldStateTick();        // MAIN THREAD, every frame: drains the detours' ring, reads the state map (E19: the only reader) and sends what changed
 int WsTemplateIsUnique(void* gd);        // MAIN THREAD: 1 = the character template is flagged "unique", 0 = not or no such field (its bool-field table walked, nothing inserted), -1 = the read faulted
+int WsTemplateIsTrader(void* gd);        // MAIN THREAD (gz-respawn, towngen.cpp's keeper rule): 1 = the squad template is flagged "is trader", 0 = not or no such field (walked, nothing inserted), -1 = the read faulted
 int WsUniqueSlotPod(void* gd);           // MAIN THREAD: 1 = this game's unique-state entry for the template holds it (+8: the game's own 0x591720 refuses to make it); 0 = no entry or an empty slot; -1 = fault
 void* WsTemplateBySid(const char* sid);  // MAIN THREAD: the record with that stringID in the base game-data container, 0 if none
 int WsUniqueMarkMade(void* gd);          // TEST-ONLY squadtest, MAIN THREAD: the 'already made' slot written as the engine's character maker writes it; 1 written, 2 already held, 0 no map / address, -1 fault
