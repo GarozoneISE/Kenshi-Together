@@ -55936,6 +55936,7 @@ const TestRow kTests[] =
     , { "gz_power_frozen_diag", t_gz_power_frozen_diag }   /* gz-power: no frozen line for a bed or a basket */
     , { "gz_power_wiring", t_gz_power_wiring }   /* gz-power: the plugin's wiring */
     , { "gz_power_own_nowhere", t_gz_power_own_nowhere }   /* gz-power (3): the owner's own piece out of 'Nowhere' to its area town */
+    , { "gz_power_job_check", t_gz_power_job_check }   /* gz-power (4): the [JOBS] shift-job line */
     , { "gz_theft_judge", t_gz_theft_judge }   /* gz-theft: which take from an NPC box another game writes is rolled */
     , { "gz_theft_outcome", t_gz_theft_outcome }   /* gz-theft: caught refused, not caught taken and marked */
     , { "gz_theft_thief_side", t_gz_theft_thief_side }   /* gz-theft: the thief's game leaves the roll to the box's writer */

@@ -37,6 +37,9 @@
  * Also here: the "[POWER] frozen" diagnostic said nothing useful for a piece off the power network with no input stocks (a bed,
  * a basket: its writer never sends anything for it), so it is no longer said for those.
  *
+ * (4) The shift-job check (LOG ONLY, at the end): one [JOBS] shift-job line per shift + right-click job on a building says whether
+ * the engine took it, with the building's power and town facts.
+ *
  * Pure: no engine memory, no Windows, no globals. C++03 (VS2010 v100).
  */
 
@@ -99,5 +102,38 @@ inline int OwnNowhereAreaDue(int noRecordStep, int engineNone, int inWild) { ret
    (onNetwork 1; -1 unread counts as on) or carries input stocks. A piece off the network with no stocks has nothing its writer
    sends (powerwire::PowerStateCarries) and nothing a grid reads */
 inline int FrozenWorthSaying(int onNetwork, int stocks) { return (onNetwork != 0 || stocks > 0) ? 1 : 0; }
+
+/* (4) THE SHIFT-JOB CHECK (LOG ONLY). After (3) moved the friend's own Research Bench III out of 'Nowhere' into 'The Hub', he reported
+   that a shift + right-click on it adds no job. Nothing in (3) touches what a job needs: the move is the engine's own re-town (the town
+   words +0x1D8 and the floor store, as the merge 0x926190 does), a job names the building by its own hand (+0x58, which no re-town
+   writes) and the owner test isThePlayer 0x546340 reads the owner faction (+0x10), not the town. And the friend's logs from before the
+   release hold no shift order on that bench at all (its only job there names the bench the T-1391 fault replaced: "missing#599"). So the
+   [JOBS] shift-job line (build.cpp detour_job) settles it in one report: each selected own character's standing job count (the order
+   system's +0x90) right before and right after the engine's addJobSelectedCharacters 0x7F4EF0, whether one of its standing jobs already
+   named that building, and the building's power and town facts.
+   JobAddStep(before, after, hadOnTarget): before / after the standing counts (-1 unread); hadOnTarget 1 = a standing job named the
+   building before the call */
+const int kJaUnread = 0, kJaAdded = 1, kJaAlready = 2, kJaRefused = 3, kJaFewer = 4;
+inline int JobAddStep(int before, int after, int hadOnTarget)
+{
+    if (before < 0 || after < 0) return kJaUnread;
+    if (after > before) return kJaAdded;
+    if (after < before) return kJaFewer;
+    return (hadOnTarget != 0) ? kJaAlready : kJaRefused;
+}
+inline const char* JobAddWord(int step)
+{
+    switch (step)
+    {
+    case kJaUnread: return "unread";
+    case kJaAdded: return "added";
+    case kJaAlready: return "not added - a standing job on this building was already there";
+    case kJaRefused: return "NOT ADDED - the engine took no job (refused inside addJobSelectedCharacters)";
+    case kJaFewer: return "fewer standing jobs after the call (one was replaced or removed)";
+    }
+    return "?";
+}
+const long long kJobAddLineCap = 100;   /* shift-job lines a launch; past it the calls are counted only */
+inline int JobAddSayDue(long long n) { return (n >= 1 && n <= kJobAddLineCap) ? 1 : 0; }
 
 } // namespace gzpower

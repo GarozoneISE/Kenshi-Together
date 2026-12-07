@@ -395,6 +395,10 @@ void BdClassOf(void* b, char* cls, int cap);   /* below, in this namespace */
 int BdIsPowerClass(const char* cls);           /* below, in this namespace */
 int PcPartsRead(void* b, coopbuild::PieceWholeIn* x);   /* T-1389: beside the bldparts reads (T-1372), in this namespace - 1 read, 0 a fault */
 void PcPartsCacheClear();                               /* T-1389: the same */
+int BdPowerNetPod(const void* b);                                  /* gz-jobs: below, with the power pods */
+int BdTownUpdateSetPod(const void* t, unsigned long long* setN);   /* gz-jobs: below, beside the town reads */
+int BdBuildingTownHandPod(void* b, int* hand);                     /* gz-jobs: below, with the building pods */
+int BdTownOfWordsPod(const int* hand, void** town);                /* gz-jobs: below, with the town-fact reads */
 
 namespace {
 
@@ -4916,6 +4920,85 @@ void detour_order(void* pi, void* indoors, void* task, void* subject, void* shif
     if (BdOnMain() != 0 && g_inOrderLever == 0) JobsOrderSay(pi, t, subject, ((unsigned char)(uintptr_t)shift) != 0 ? 1 : 0);   /* T-1429 (owner 1972) LOG ONLY: [JOBS] order */
     orig_order(pi, indoors, task, subject, shift, addDontClear, location);
 }
+/* gz-jobs (2026-12-07, src/common/gzpower.h (4), LOG ONLY): THE SHIFT-JOB CHECK. For a Shift job on a building (hand type 0), each
+   selected own character's standing jobs are read right before the engine's addJobSelectedCharacters (StandingJobsRead: the order
+   system's +0x90 count, and whether one of its first kGzJbCap jobs already names that building by the engine's own hand lookup), the
+   count again right after it, and one [JOBS] shift-job line says per character whether the engine took the job (gzpower::JobAddStep),
+   with the building's class, completion, power facts (power classes only: on the power network, its switch +0x3B5 and its 'gets'
+   byte +0x3B4 - the bytes kBdPowerOn / kBdGetsBattery name further down this file) and the town its own words name (BdTownOfWordsPod: 1 'Nowhere', 2 a
+   player town, 3 another town; 0 none or dead) and whether that town's grid runs (the grid-update set). Reads only. MAIN THREAD. */
+const int kGzJbCap = 8;
+struct GzJbSnap { int n; unsigned int uid[kGzJbCap]; void* ch[kGzJbCap]; int before[kGzJbCap]; int had[kGzJbCap]; };
+long long g_gzJbCalls = 0, g_gzJbAdded = 0, g_gzJbNotAdded = 0;
+/* the 'gets' (+0x3B4) and switch (+0x3B5) bytes of a power-class building; 0 = a fault (both -1) */
+int GzJbPowerBytesPod(const void* b, int* gets, int* on)
+{
+    __try { *gets = *(const unsigned char*)((const char*)b + 0x3B4); *on = *(const unsigned char*)((const char*)b + 0x3B5); return 1; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *gets = -1; *on = -1; return 0; }
+}
+void GzJobSnapTake(void* pi, void* subject, GzJbSnap* s)
+{
+    s->n = 0;
+    if (pi == 0 || subject == 0) return;
+    unsigned int ids[5];
+    if (ObjectHandIds(subject, ids) == 0 || ids[0] != 0) return;   /* a building only (hand type 0), as JobsOrderSay */
+    void* sel[kGzJbCap];
+    const int n = SelectedCharactersRead(pi, sel, kGzJbCap);
+    for (int i = 0; i < n && s->n < kGzJbCap; ++i)
+    {
+        const unsigned int uid = FindSpawnedUid(sel[i]);
+        if (uid == 0 || !net::IsUidMine(uid)) continue;
+        const int k = s->n++;
+        s->uid[k] = uid; s->ch[k] = sel[i]; s->before[k] = -1; s->had[k] = 0;
+        int standing = -1, jn = 0;
+        int types[kGzJbCap];
+        unsigned int hands[kGzJbCap * 5];
+        void* blds[kGzJbCap];
+        if (StandingJobsRead((::Character*)sel[i], &standing, types, hands, blds, kGzJbCap, &jn) == 0) continue;
+        s->before[k] = standing;
+        for (int j = 0; j < jn; ++j) if (blds[j] == subject) s->had[k] = 1;
+    }
+}
+void GzJobSnapSay(int task, void* subject, const GzJbSnap& s)
+{
+    ++g_gzJbCalls;
+    std::string who;
+    for (int k = 0; k < s.n; ++k)
+    {
+        int after = -1, jn = 0;
+        int types[kGzJbCap];
+        unsigned int hands[kGzJbCap * 5];
+        void* blds[kGzJbCap];
+        if (StandingJobsRead((::Character*)s.ch[k], &after, types, hands, blds, kGzJbCap, &jn) == 0) after = -1;
+        const int step = gzpower::JobAddStep(s.before[k], after, s.had[k]);
+        if (step == gzpower::kJaAdded) ++g_gzJbAdded; else if (step == gzpower::kJaRefused) ++g_gzJbNotAdded;
+        char w[200];
+        _snprintf_s(w, sizeof(w), _TRUNCATE, "%suid=%u standing %d -> %d: %s", k == 0 ? "" : "; ", s.uid[k], s.before[k], after, gzpower::JobAddWord(step));
+        who += w;
+    }
+    if (gzpower::JobAddSayDue(g_gzJbCalls) == 0) return;
+    char key[kKeyCap];
+    key[0] = 0;
+    if (ObjectPositionKey(subject, key, kKeyCap, "", 3, 0) == 0 || key[0] == 0) _snprintf_s(key, sizeof(key), _TRUNCATE, "%s", "nokey");
+    char cls[64];
+    cls[0] = 0;
+    BdClassOf(subject, cls, (int)sizeof cls);
+    float prog = 0.0f, need = 0.0f;
+    int complete = -1, dism = 0, destroyed = 0;
+    if (BdReadState(subject, &prog, &need, &complete, &dism, &destroyed) == 0) complete = -1;
+    int netw = -2, on = -2, gets = -2;   /* -2: not a power class */
+    if (BdIsPowerClass(cls) != 0) { netw = BdPowerNetPod(subject); GzJbPowerBytesPod(subject, &gets, &on); }
+    int bh[5] = { 0, 0, 0, 0, 0 };
+    void* tw = 0;
+    const int townKind = (BdBuildingTownHandPod(subject, bh) != 0) ? BdTownOfWordsPod(bh, &tw) : -1;
+    unsigned long long setN = 0;
+    const int inSet = (tw != 0) ? BdTownUpdateSetPod(tw, &setN) : -1;
+    char line[1100];
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "[JOBS] shift-job task=%d target=%.63s cls=%.40s complete=%d power[net,on(+0x3B5),gets(+0x3B4)]=%d,%d,%d town '%.60s' (kind %d: 1 Nowhere, 2 player town, 3 other town, 0 none; grid runs: %s): %s; shiftJob[calls,added,notAdded]=%lld,%lld,%lld",
+                task, key, cls[0] != 0 ? cls : "?", complete, netw, on, gets, tw != 0 ? BdTownName(tw).c_str() : "none", townKind,
+                inSet == 1 ? "yes" : inSet == 0 ? "NO" : "unread", who.c_str(), g_gzJbCalls, g_gzJbAdded, g_gzJbNotAdded);
+    DebugLog(std::string(line));
+}
 /* house2 (item 1): 0x7F4EF0 addJobSelectedCharacters - the Shift-queued job road: newPlayerTask 0x7F9AB0 and medicButton 0x7FA080 call it
    instead of 0x7F9280 while shift is held. The same rule as detour_order, once per call: a refused job is jobBlocked; a gated task
    let through unchecked (off the main thread, where the handed test is not made) is jobKept; everything else passes untouched. */
@@ -4949,8 +5032,12 @@ void detour_job(void* pi, void* task, void* subject, void* shift, void* add, voi
             }
         }
     }
+    GzJbSnap gzJb;
+    gzJb.n = 0;
+    if (BdOnMain() != 0) GzJobSnapTake(pi, subject, &gzJb);   /* gz-jobs LOG ONLY: the standing jobs before the engine's call */
     if (BdOnMain() != 0) JobsOrderSay(pi, t, subject, 1);   /* T-1429 (owner 1972) LOG ONLY: [JOBS] order - the Shift-queued job road */
     orig_job(pi, task, subject, shift, add, location);
+    if (gzJb.n > 0) GzJobSnapSay(t, subject, gzJb);   /* gz-jobs LOG ONLY: [JOBS] shift-job - did the engine take it */
 }
 
 /* build1h H1 (design 2(a)), MAIN THREAD: a new piece whose host building belongs to ANOTHER player becomes the house owner's at

@@ -10393,6 +10393,39 @@ void t_gz_power_own_nowhere()
     const size_t c0 = src.find("if (TlOwnOutOfOther(k.h.key, b, k, towns) != 0) ++writes;"), m0 = src.find("TlOwnMark(it->first, k.h.key, b, k);", c0 == std::string::npos ? 0 : c0);
     if (c0 == std::string::npos || m0 == std::string::npos || m0 - c0 > 120) Fail("gz-power own wiring: the own mark does not follow the move");
 }
+void t_gz_power_job_check()
+{
+    namespace gp = gzpower;
+    /* JobAddStep(before, after, hadOnTarget): the engine's Shift job read back from the standing count */
+    if (gp::JobAddStep(4, 5, 0) != gp::kJaAdded || gp::JobAddStep(4, 5, 1) != gp::kJaAdded) Fail("gz-jobs: one more standing job is not 'added'");
+    if (gp::JobAddStep(4, 4, 0) != gp::kJaRefused) Fail("gz-jobs: the same count with no job on the building is not the engine's refusal");
+    if (gp::JobAddStep(4, 4, 1) != gp::kJaAlready) Fail("gz-jobs: the same count with a job already on the building is called a refusal");
+    if (gp::JobAddStep(4, 3, 0) != gp::kJaFewer) Fail("gz-jobs: fewer jobs after the call is not said");
+    if (gp::JobAddStep(-1, 5, 0) != gp::kJaUnread || gp::JobAddStep(4, -1, 1) != gp::kJaUnread) Fail("gz-jobs: an unread count was judged");
+    /* the friend's case before the release: four standing jobs (125, 87 on the replaced bench 'missing#599', 87, 87), none naming 2079 */
+    if (gp::JobAddStep(4, 4, 0) != gp::kJaRefused || std::string(gp::JobAddWord(gp::kJaRefused)).find("NOT ADDED") != 0)
+        Fail("gz-jobs: the bench's no-job case is not worded as the engine's refusal");
+    for (int s = gp::kJaUnread; s <= gp::kJaFewer; ++s) if (std::string(gp::JobAddWord(s)) == "?") Fail("gz-jobs: a step has no words");
+    if (gp::JobAddSayDue(0) != 0 || gp::JobAddSayDue(1) != 1 || gp::JobAddSayDue(gp::kJobAddLineCap) != 1 || gp::JobAddSayDue(gp::kJobAddLineCap + 1) != 0)
+        Fail("gz-jobs: the line cap");
+    /* the wiring (build.cpp detour_job): read before the engine's call, said after it, log only */
+    const std::string src = T313ReadFile("../coop-plugin/build.cpp");
+    if (src.empty()) { Fail("gz-jobs wiring: build.cpp not readable"); return; }
+    const char* const need[] = {
+        "if (BdOnMain() != 0) GzJobSnapTake(pi, subject, &gzJb);",
+        "if (gzJb.n > 0) GzJobSnapSay(t, subject, gzJb);",
+        "const int step = gzpower::JobAddStep(s.before[k], after, s.had[k]);",
+        "[JOBS] shift-job task=%d target=%.63s",
+        "int BdTownOfWordsPod(const int* hand, void** town);                /* gz-jobs",
+    };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (src.find(need[i]) == std::string::npos) Fail(std::string("gz-jobs wiring: missing in build.cpp: ") + need[i]);
+    const size_t d0 = src.find("void detour_job("), s0 = src.find("GzJobSnapTake(pi, subject, &gzJb);", d0 == std::string::npos ? 0 : d0),
+                 o0 = src.find("orig_job(pi, task, subject, shift, add, location);", s0 == std::string::npos ? 0 : s0),
+                 a0 = src.find("GzJobSnapSay(t, subject, gzJb);", o0 == std::string::npos ? 0 : o0);
+    if (d0 == std::string::npos || s0 == std::string::npos || o0 == std::string::npos || a0 == std::string::npos || a0 - d0 > 4000)
+        Fail("gz-jobs wiring: the snapshot is not before the engine's job call and the line after it, in detour_job");
+}
 }   /* namespace suite */
 
 /* ---- gz-theft (2026-12-07, src/common/gztheft.h): a take from a shop counter (any NPC box) another game writes is a theft ---------- */

@@ -2148,6 +2148,7 @@ void t_gz_power_nowhere_repair();   /* gz-power: an existing copy in 'Nowhere' w
 void t_gz_power_frozen_diag();      /* gz-power: the frozen diagnostic is not said for a piece off the power network with no stocks */
 void t_gz_power_wiring();           /* gz-power: build.cpp source text - the creation pick, the record look's repair, the frozen gate */
 void t_gz_power_own_nowhere();      /* gz-power (3): the owner's own piece in the wilderness town with no outpost record - its area town (and wiring) */
+void t_gz_power_job_check();        /* gz-power (4): the [JOBS] shift-job line - did the engine take a Shift job (gzpower.h JobAddStep, and wiring) */
 void t_gz_theft_judge();            /* gz-theft: which box TAKE the writer rolls - never a trade, a player's box, a player / own / 'not real' faction (gztheft.h) */
 void t_gz_theft_outcome();          /* gz-theft: caught = refused, not caught = taken and marked, no roll = taken unjudged */
 void t_gz_theft_thief_side();       /* gz-theft: the thief's game skips its roll only against a box another game writes */
