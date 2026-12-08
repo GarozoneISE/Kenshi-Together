@@ -277,6 +277,7 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
     coop::PlayersTabTick();   /* T-545: other players' factions made known; the PLAYERS tab's table kept current while it shows */
     coop::FallenTabTick();    /* T-556: the FALLEN tab after PLAYERS, kept current while it shows; a confirmed bring-back runs */
     coop::CageBtnTick();      /* gz-cage: the CAGE window on a teammate's cage - kept current, its LOCK / UNLOCK press queued for the safe point */
+    coop::AnimalSaleWinTick();   /* animal sale trial (2026-12-08): the VENTE D'ANIMAUX / VENDRE UN ANIMAL windows beside the game's animal buying window - nothing is sold */
     coop::UiEditorResetTick();   /* the Level Editor's Reset Population: greyed with its hover note in a multiplayer world */
     coop::StoreEditorOffTick();  /* T-1414: a Level Editor shown in a multiplayer world is closed, through the engine's own toggle */
     coop::UiEditorToolTick();    /* T-1462: the mod's Level Editor window - its buttons acted on, the hover note */
@@ -492,6 +493,7 @@ static void detour_titleUpdate(TitleScreen* thisptr)
     coop::AdminTick();             /* and at the title too */
     coop::FallenTabTitleTick();    /* T-556: a BRING BACK box left up from the world is taken down */
     coop::CageBtnTitleTick();      /* gz-cage: a CAGE window left up from the world is taken down */
+    coop::AnimalSaleWinTitleTick();   /* animal sale trial: a VENDRE UN ANIMAL window left up from the world is taken down */
     coop::TradeWinTitleTick();     /* T-1167: a TRADE window left up from the world is taken down */
     coop::TagsTitleTick();   /* tags1: no world at the title - a name label still standing is destroyed */
     coop::SteamProbeTick();  /* T-290 S0 title: the first title frame looks Steam up (the game's SteamAPI_Init has run); later frames poll the relay status until it settles. Logs only. */

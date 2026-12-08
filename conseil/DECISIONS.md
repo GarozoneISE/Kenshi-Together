@@ -53,6 +53,8 @@ Remplace le délai de 5 jours de la règle du 2026-12-07. Chantier en cours (tow
 
 ## 2026-12-08 (soir)
 - Vente d'animaux aux marchands qui en vendent (règle non vanilla) : **oui**. Prix de base : « la moitié du prix, à l'âge + stats » (moitié du prix d'achat chez ce marchand, modulée par l'âge et les stats de l'animal). Le détail de la formule passe par le conseil si besoin, avec mesure avant/après.
+- Vente d'animaux, réponses du 2026-12-08 : le marchand **paie toujours** (sa caisse ne bouge pas) ; revendre un animal élevé avec bénéfice : **on laisse faire** ; une espèce que ce marchand ne vend pas : **refusée**. L'animal vendu : « voit pour les deux, préférence pour le stock » (rejoint le stock du marchand, rachetable), coûts et risques à étudier avant de trancher.
+- Vente d'animaux : si le stock n'est pas faisable sans risque (lot B0), **disparition** sans revenir vers lui ; si stock, **plafond par espèce** = maximum normal du marchand.
 - Donner un perso à l'autre joueur : le bouton GIVE existant (T-1135) suffit ; essai en jeu à faire.
 
 ## Règles permanentes (des instructions de l'utilisateur)

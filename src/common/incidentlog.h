@@ -14,7 +14,8 @@
  *     destroyed at once, backLost, an escrow or a bought item put at the feet, the end order's ground road, holder SELL / BUY,
  *     the ground names forgotten;
  *   - the world lines the Monde persistant seat asked for (MP15): a zone saved EMPTY or a zone save refused, a squad built from
- *     its kept record or with no living member, a DELETE ignored, ONEBODY, a stealth change not pushed.
+ *     its kept record or with no living member, a DELETE ignored, ONEBODY, a stealth change not pushed;
+ *   - G28: [KEEPERWATCH], the keeper walk's watch (why a dead shop or bar keeper is not back yet).
  * A [POSE] line is never one (unless it is an Error line): it was a quarter of the mod log.
  * Like the mod log, the incident logs of the last cooplogrot::kLogKeep launches are kept (FileOfLaunch: launch 0 = this one) and
  * every one goes into a bug report. kMaxBytes is a safety ceiling only (a launch on 2026-12-08 would have written well under
@@ -55,7 +56,9 @@ inline const Rule* Rules(int* count)
         { "[GROUND] names", "" },
         /* the world and its people (MP15) */
         { "[ZONE]", "EMPTY" }, { "[ZONE]", "refused" }, { "", "built from its kept record" }, { "", "no living members" },
-        { "[STORE] DELETE", "ignored" }, { "", "ONEBODY" }, { "[SNEAK]", "not pushed" }
+        { "[STORE] DELETE", "ignored" }, { "", "ONEBODY" }, { "[SNEAK]", "not pushed" },
+        /* G28 (2026-12-08): the keeper walk's watch - why a dead shop or bar keeper is not back, one line per town and group every 6 in-game hours */
+        { "[KEEPERWATCH]", "" }
     };
     *count = (int)(sizeof(kRules) / sizeof(kRules[0]));
     return kRules;

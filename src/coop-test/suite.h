@@ -2252,6 +2252,22 @@ void t_g27_loop();
 void t_g27_recent_goal();
 void t_g27_replay();
 void t_g27_wiring();
+/* suite_part_animalsale.cpp (2026-12-08, the short trial: the offer shown, nothing sold): selling an animal to an animal trader - src/common/animalsale.h */
+void t_animalsale_age();
+void t_animalsale_price();
+void t_animalsale_offers();
+void t_animalsale_line();
+void t_animalsale_wiring();
+void t_animalsale_window();
+void t_animalsale_states();
+void t_animalsale_bag();
+void t_animalsale_window_wiring();
+/* suite_part_g28.cpp (guard G28, 2026-12-08): the dead barman of the Base Rebelle comes back when the zone's holder is not the game that runs his group; [KEEPERWATCH] - src/common/gzrespawn.h */
+void t_g28_split();
+void t_g28_watch();
+void t_g28_line();
+void t_g28_replay();
+void t_g28_wiring();
 
 }   /* namespace suite */
 

@@ -23,6 +23,8 @@ cl /nologo /MP8 /O2 /EHsc /MD /W4 /bigobj /D_CRT_SECURE_NO_WARNINGS ^
    suite_part_walkstop.cpp ^
    suite_part_worktrace.cpp ^
    suite_part_g27.cpp ^
+   suite_part_animalsale.cpp ^
+   suite_part_g28.cpp ^
    ..\common\clockmath.cpp ..\common\storemeta.cpp ..\common\addrtable.cpp ..\common\sigtable.cpp ..\common\writerladder.cpp ..\common\cfgtext.cpp ..\common\steamprobe.cpp ^
    ..\common\fileprobe.cpp ..\coop-plugin\u8file.cpp ^
    /Fecoop_test.exe ^

@@ -8,7 +8,6 @@
 ## 0. En cours (le verrou)
 | Chantier | Module ou fichiers tenus | Qui | Depuis |
 |---|---|---|---|
-| Règle de retour des marchands morts (environ un jour de jeu après la mort, sauf joueur dans la boutique ou juste devant) | `src/coop-plugin/towngen.cpp`, `src/common/gzrespawn.h` | agent (siège Villes et PNJ) | 2026-12-08 |
 
 *Un seul agent par module. On inscrit ici avant de commencer, on retire en fermant. Les tests hors ligne (`src/coop-test/`) sont partagés : chaque agent n'ajoute que ses propres tests et ne touche pas ceux des autres.*
 

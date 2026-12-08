@@ -56033,6 +56033,20 @@ const TestRow kTests[] =
     , { "g27_recent_goal", t_g27_recent_goal }   /* G27: a plan with no goal within 3 s of a storing / work goal is judged by that goal */
     , { "g27_replay", t_g27_replay }   /* G27: the campfire minute replayed - about 1000 asks before, 6 now, no unit made or lost */
     , { "g27_wiring", t_g27_wiring }   /* G27: ItSendConfirmW on every answer, the loop in ApplyItemConfirm, the verdicts in ItCrossTransfer, the wire */
+    , { "animalsale_age", t_animalsale_age }   /* ANIMAL SALE trial: baby < 0.25 <= young < 0.75 <= adult, F_age, the player's words */
+    , { "animalsale_price", t_animalsale_price }   /* ANIMAL SALE trial: F_stats bounds, the base from the window's rows, half rounded to 10 c, floor, ceiling */
+    , { "animalsale_offers", t_animalsale_offers }   /* ANIMAL SALE trial: a species not sold refused, no price, the stock cap per species in order */
+    , { "animalsale_line", t_animalsale_line }   /* ANIMAL SALE trial: the grey line in plain French, six animals at most, no long dash nor middle dot */
+    , { "animalsale_wiring", t_animalsale_wiring }   /* ANIMAL SALE trial: hire.cpp reads the open animal window once at the safe point and moves nothing */
+    , { "animalsale_window", t_animalsale_window }   /* ANIMAL SALE window: the rows as read (name, species, age, stats, offer or reason), VENDRE greyed, the words, the accents for the font */
+    , { "animalsale_states", t_animalsale_states }   /* ANIMAL SALE window: the small window with the buying window, the list on VENDRE UN ANIMAL, FERMER back, gone when away or closed */
+    , { "animalsale_bag", t_animalsale_bag }   /* ANIMAL SALE: an animal with something in its bag is not bought and not counted in the stock */
+    , { "animalsale_window_wiring", t_animalsale_window_wiring }   /* ANIMAL SALE window: hire.cpp builds it with the game skins, ticked by coop.cpp, nothing sold, chat only as fallback */
+    , { "g28_split", t_g28_split }   /* G28: held / run / give steps, the give window, once per delay, the holder as the give sees it */
+    , { "g28_watch", t_g28_watch }   /* G28: notes kept 48 h, the watch every 6 h or at once on a change, every exit named */
+    , { "g28_line", t_g28_line }   /* G28: the [KEEPERWATCH] line, the incident rule, T2Line's key per town and group */
+    , { "g28_replay", t_g28_replay }   /* G28: the two games hour by hour - the Base Rebelle barman rebuilt within the delay, refusals, a hold that changes hands */
+    , { "g28_wiring", t_g28_wiring }   /* G28: the off-zone walk in Towns2Check, the give in SquadPassOne, the watch, the gate key, the incident rule */
 };
 
 }   /* namespace suite */

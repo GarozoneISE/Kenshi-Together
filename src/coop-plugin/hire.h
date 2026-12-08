@@ -38,6 +38,8 @@ std::string HireTestArm(const std::string& arg);                          // `hi
 std::string HireTestArm(const std::string& arg);                          // `hiretest [editor] near [price] | [editor] near same [<x> <z> [price]] | [editor] uid <n> [price] | [editor] nearestpeer [<radius>]` (TEST-ONLY; editor = recruit with the character editor; nearestpeer = the nearest character of another player, T-1022)
 void OwnSquadUids(std::vector<unsigned int>* out);                        // MAIN THREAD: every character this game drives in its player faction (the test levers' squad)
 void ReportHire();                                                        // one [HIRE] REPORT line
+void AnimalSaleWinTick();                                                 // animal sale trial (2026-12-08), MAIN THREAD, the UI tick: the windows "VENTE D'ANIMAUX" / "VENDRE UN ANIMAL" beside the game's animal buying window (nothing is sold)
+void AnimalSaleWinTitleTick();                                            // animal sale trial: a window left up from the world is taken down at the title
 unsigned int HireLastBoughtUid();                                         // T-1228 TEST-ONLY: the newest uid a T478 BOUGHT confirm put in this game's player faction (0 = none this session)
 int HireRecruitNoEdit(::Character* c);                                   // T-556: PlayerInterface::recruit(c, edit=false); 1 joined, 0 refused, <0 not called / fault
 int HireSetFaction(::Character* c, ::Faction* f, void* platoon);         // T-556: Character vt+0xA0 setFaction; 1 called, 0 fault

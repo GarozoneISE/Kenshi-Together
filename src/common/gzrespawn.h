@@ -389,4 +389,179 @@ inline int KeeperDelayParse(const std::string& args, double* hours)
     return 1;
 }
 
+// ---- G28 (2026-12-08): THE ZONE'S HOLDER IS NOT THE GAME THAT RUNS THE GROUP ------------------------------------------------------
+// The report: the barman of the Base Rebelle (town 44424-rebirth.mod, area 21,31, group 'Ninjas Marchands_0') never came back. The keeper
+// walk ran only on the game that holds the town's zone (Towns2Check returned at held != 1, silent), and its rebuild only where the group's
+// people are run (T2RunsHere 0: "left to the game that runs it"). Zone held by one game, group run by the other: no game ever rebuilt.
+// No message lets the holder ASK for a group (that would change the protocol): THE RUNNER GIVES. On a game that does not hold the zone
+// the keeper walk runs too (the OFF-ZONE walk: it notes, it never rebuilds); once its own note says the keeper has been dead the full
+// delay and another in-world game holds the zone, it asks the existing forced hand-over (handoff.cpp SquadPassOne: whole or none, the
+// receiver's answer, a refusal backs off) to give the group to that holder - only when the holder is the very receiver the hand-over
+// picks. The holder then runs the group and rebuilds it at its next keeper walk. A give stays wanted kKeeperGiveWindowHours and is
+// asked at most once per delay (24 in-game hours) per group. A note is no longer dropped the first walk its group is not seen: it is
+// kept kKeeperNoteForgetHours, so a hold that goes back and forth does not restart the delay. THE BORDER CASE (a group standing across
+// two areas, refused as notHeld) is not settled here: the watch names it.
+// [KEEPERWATCH]: one line per town and group every kKeeperWatchHours in-game hours, and one at once when its step changes; every exit
+// of the keeper walk, silent ones included, has a step.
+const double kKeeperGiveWindowHours = 2.0;     // the give stays wanted one look of the walk
+const double kKeeperNoteForgetHours = 48.0;    // a note whose group is not seen for two delays is dropped
+const double kKeeperWatchHours = 6.0;          // [KEEPERWATCH]: one line per town and group every 6 in-game hours, at once on a change
+
+// Where a DUE keeper-dead group stands between the zone's holder and the game that runs it
+enum KeeperSplit { kKsHere = 0, kKsAwaitGive, kKsGive, kKsGiving, kKsGiveWait, kKsNotOurs, kKsNoMap, kKsHolderAway, kKsNoHolder, kKsSplits };
+inline const char* KeeperSplitName(int s)
+{
+    static const char* const n[kKsSplits] = { "here", "awaitGive", "give", "giving", "giveWait", "notOurs", "noMap", "holderAway", "noHolder" };
+    return (s >= 0 && s < kKsSplits) ? n[s] : "?";
+}
+// heldHere: 1 this game holds the zone (T2HeldHere == 1); runsHere: T2RunsHere; otherHolds: KeeperOtherHolds; giveAt: the hour this
+// game last asked to give the group (-1 never). kKsHere = rebuild here; kKsAwaitGive = held here, run elsewhere: the runner gives;
+// kKsGive = ask the give now (the caller notes giveAt = now); kKsGiving = asked, still wanted; kKsGiveWait = asked, not again before
+// the delay; kKsNotOurs = neither held nor run here; kKsNoMap / kKsHolderAway / kKsNoHolder = nobody to give it to.
+inline int KeeperSplitStep(int heldHere, int runsHere, int otherHolds, double giveAt, double now, double delay)
+{
+    if (heldHere == 1) return runsHere != 0 ? kKsHere : kKsAwaitGive;
+    if (runsHere == 0) return kKsNotOurs;
+    if (otherHolds == -1) return kKsNoMap;
+    if (otherHolds == -2) return kKsHolderAway;
+    if (otherHolds != 1) return kKsNoHolder;
+    if (giveAt < 0.0 || now < giveAt || now - giveAt >= delay) return kKsGive;
+    if (now - giveAt < kKeeperGiveWindowHours) return kKsGiving;
+    return kKsGiveWait;
+}
+// The holder of the town's area as the give sees it: mapFresh 0 -> -1 (no fresh map); no holder named, or this game -> 0; a holder not
+// in the world (not IN_WORLD on this link's roster) -> -2; else 1 (another in-world game holds it)
+inline int KeeperOtherHolds(int mapFresh, int holderSlot, int mySlot, int holderInWorld)
+{
+    if (mapFresh == 0) return -1;
+    if (holderSlot < 0 || holderSlot == mySlot) return 0;
+    if (holderInWorld != 1) return -2;
+    return 1;
+}
+// 1 = a give asked at giveAt is still wanted now (the hand-over may send the group)
+inline int KeeperGiveWanted(double giveAt, double now)
+{
+    return (giveAt >= 0.0 && now >= giveAt && now - giveAt < kKeeperGiveWindowHours) ? 1 : 0;
+}
+// 1 = drop a note last seen at seenAt (never seen, the clock went back, or not seen for kKeeperNoteForgetHours)
+inline int KeeperNoteForget(double seenAt, double now)
+{
+    if (seenAt < 0.0 || now < seenAt) return 1;
+    return (now - seenAt >= kKeeperNoteForgetHours) ? 1 : 0;
+}
+// 1 = write the [KEEPERWATCH] line now: never written, the step changed (sameStep 0), the clock went back, or kKeeperWatchHours passed
+inline int KeeperWatchDue(double lastAt, int sameStep, double now)
+{
+    if (lastAt < 0.0 || sameStep == 0 || now < lastAt) return 1;
+    return (now - lastAt >= kKeeperWatchHours) ? 1 : 0;
+}
+enum KeeperWatchStep
+{
+    kKwNone = 0, kKwKeeperAlive, kKwNotWhole, kKwSlaveGroup, kKwFactsUnread, kKwIdUnread, kKwFirstSeen, kKwClockBack, kKwTooSoon, kKwRetryWait,
+    kKwDue, kKwAwaitGive, kKwGive, kKwGiving, kKwGiveWait, kKwNotOurs, kKwNoMap, kKwHolderAway, kKwNoHolder, kKwPlayerHome, kKwMarkedAsleep,
+    kKwMarkFailed, kKwNotHeld, kKwRefused, kKwQueueFull, kKwQueued, kKwRecordsWait, kKwListsUnread, kKwGroupUnread, kKwFlagsUnread,
+    kKwTownNotAlive, kKwVersionWait, kKwZoneNotLive, kKwAsleepAway, kKwSteps
+};
+inline const char* KeeperWatchName(int s)
+{
+    static const char* const n[kKwSteps] = { "none", "keeperAlive", "notWhole", "slaveGroup", "factsUnread", "idUnread", "firstSeen", "clockBack", "tooSoon",
+        "retryWait", "due", "awaitGive", "give", "giving", "giveWait", "notOurs", "noMap", "holderAway", "noHolder", "playerHome", "markedAsleep", "markFailed",
+        "notHeld", "refused", "queueFull", "queued", "recordsWait", "listsUnread", "groupUnread", "flagsUnread", "townNotAlive", "versionWait", "zoneNotLive",
+        "asleepAway" };
+    return (s >= 0 && s < kKwSteps) ? n[s] : "?";
+}
+// 1 = the facts say a trader group's keeper is dead (whatever else stops the rule): what makes a notWhole / slaveGroup exit worth a line
+inline int KeeperDeadSeen(const KeeperFacts& k) { return (k.trader == 1 && k.leaderEntries > 0 && k.awake == 1 && k.keeperLiving == 0) ? 1 : 0; }
+// The step of a group BEFORE the holder / runner split: why (KeeperDeadWhy), seenDead (KeeperDeadSeen), hasNote (a note exists before this
+// walk), idOk (its id reads), dueStep (KeeperDue, read only when the rest lets it). kKwNone = no line (not a keeper case); kKwDue = go on.
+inline int KeeperWatchBefore(int why, int seenDead, int hasNote, int idOk, int dueStep)
+{
+    if (why == kKpKeeperLives) return hasNote != 0 ? kKwKeeperAlive : kKwNone;
+    if (why == kKpNotWhole) return seenDead != 0 ? kKwNotWhole : kKwNone;
+    if (why == kKpSlaveGroup) return seenDead != 0 ? kKwSlaveGroup : kKwNone;
+    if (KeeperKeepNote(why) == 0) return kKwNone;
+    if (idOk == 0) return why == kKpPicked ? kKwIdUnread : kKwNone;
+    if (why == kKpUnread) return kKwFactsUnread;
+    if (why == kKpAsleep && hasNote == 0) return kKwNone;
+    if (hasNote == 0 || dueStep == kKdFirst) return kKwFirstSeen;
+    if (dueStep == kKdClockBack) return kKwClockBack;
+    if (dueStep == kKdTooSoon) return kKwTooSoon;
+    if (dueStep == kKdRetryWait) return kKwRetryWait;
+    return kKwDue;
+}
+inline int KeeperWatchOfSplit(int split)
+{
+    static const int m[kKsSplits] = { kKwDue, kKwAwaitGive, kKwGive, kKwGiving, kKwGiveWait, kKwNotOurs, kKwNoMap, kKwHolderAway, kKwNoHolder };
+    return (split >= 0 && split < kKsSplits) ? m[split] : kKwNone;
+}
+// The step after the verdict (only for kKsHere): act (KeeperActOf), verdict (GroupVerdict), markOk (the asleep mark written)
+inline int KeeperWatchOfAct(int act, int verdict, int markOk)
+{
+    if (act == kKaRebuild) return kKwQueued;
+    if (act == kKaPlayerHome) return kKwPlayerHome;
+    if (act == kKaMarkAsleep) return markOk != 0 ? kKwMarkedAsleep : kKwMarkFailed;
+    if (act == kKaRefused) return verdict == coopt2::kNotHeld ? kKwNotHeld : kKwRefused;
+    return kKwNone;
+}
+// The hour a noted group is (or was) due: the note's hour plus the delay, or its last ask's plus the delay when later; -1 no note
+inline double KeeperDueHour(double since, double lastAsk, double delay)
+{
+    if (since < 0.0) return -1.0;
+    const double a = since + delay, b = (lastAsk >= 0.0) ? lastAsk + delay : -1.0;
+    return b > a ? b : a;
+}
+// The hour of the next look that may change the step
+inline double KeeperWatchNext(int step, double now, double since, double lastAsk, double giveAt, double delay)
+{
+    if (step == kKwTooSoon || step == kKwRetryWait) return now + KeeperHoursLeft(since, lastAsk, now, delay);
+    if (step == kKwFirstSeen) return now + delay;
+    if (step == kKwGiving && giveAt >= 0.0) return giveAt + kKeeperGiveWindowHours;
+    if (step == kKwGiveWait && giveAt >= 0.0) return giveAt + delay;
+    return now + kKeeperCheckHours;
+}
+// One [KEEPERWATCH] line's facts. -1 = not known (runner, holderSlot, home, the hours).
+struct KeeperWatchIn
+{
+    std::string town, sid, group, list;
+    int ax, ay, held, holderSlot, runner, home, step;
+    KeeperFacts kf;
+    double noted, due, next, now;
+    KeeperWatchIn() : ax(0), ay(0), held(0), holderSlot(-1), runner(-1), home(-1), step(kKwNone), kf(KeeperFactsNone()), noted(-1.0), due(-1.0), next(-1.0), now(-1.0) {}
+};
+inline std::string KeeperHourShort(double h)
+{
+    if (!(h == h) || h < 0.0) return "hour ?";
+    char b[48]; _snprintf(b, sizeof(b) - 1, "hour %.2f", h); b[sizeof(b) - 1] = 0;
+    return std::string(b);
+}
+inline std::string KeeperWatchLine(const KeeperWatchIn& w)
+{
+    char b[96];
+    std::string s = "[KEEPERWATCH] town='" + w.town + "' sid=" + w.sid;
+    _snprintf(b, sizeof(b) - 1, " area=%d,%d held=%d holderSlot=%d", w.ax, w.ay, w.held, w.holderSlot); b[sizeof(b) - 1] = 0; s += b;
+    s += " group=" + w.group + " list=" + w.list;
+    if (w.runner >= 0) { _snprintf(b, sizeof(b) - 1, " runner=slot %d", w.runner); b[sizeof(b) - 1] = 0; s += b; } else s += " runner=slot ?";
+    _snprintf(b, sizeof(b) - 1, " trader=%d leaders=%d awake=%d keeperLiving=%d", w.kf.trader, w.kf.leaderEntries, w.kf.awake, w.kf.keeperLiving); b[sizeof(b) - 1] = 0; s += b;
+    if (w.noted >= 0.0 && w.now >= w.noted) { _snprintf(b, sizeof(b) - 1, " (%.2f h ago)", w.now - w.noted); b[sizeof(b) - 1] = 0; s += " noted=" + KeeperHourShort(w.noted) + b; }
+    else s += " noted=" + std::string(w.noted >= 0.0 ? KeeperHourShort(w.noted) : std::string("none"));
+    s += " due=" + std::string(w.due >= 0.0 ? KeeperHourShort(w.due) : std::string("none"));
+    s += std::string(" home=") + (w.home == 1 ? "playerIn" : (w.home == 0 ? "clear" : "?"));
+    s += std::string(" step=") + KeeperWatchName(w.step) + " next=" + KeeperHourShort(w.next);
+    return s;
+}
+// T2Line's gate key: a group line by the text before " living=" (town + list + index + group id), any other line by the town's name and
+// the line's kind (the words after the quoted name up to the first digit, quote, '=' or '('). The old key (LogKindKey) stopped at the
+// first quote - "[TOWNS2] town " for every town, so one town's lines silenced every other's.
+inline std::string LineKeyText(const std::string& s)
+{
+    const size_t lv = s.find(" living=");
+    if (lv != std::string::npos) return s.substr(0, lv);
+    const size_t q1 = s.find('\'');
+    const size_t q2 = (q1 == std::string::npos) ? std::string::npos : s.find('\'', q1 + 1);
+    size_t e = (q2 == std::string::npos) ? 0 : q2 + 1;
+    if (q2 == std::string::npos && !s.empty() && s[0] == '[') { const size_t rb = s.find(']'); e = (rb == std::string::npos) ? s.size() : rb + 1; }
+    while (e < s.size() && !(s[e] >= '0' && s[e] <= '9') && s[e] != '\'' && s[e] != '"' && s[e] != '=' && s[e] != '(') ++e;
+    return s.substr(0, e);
+}
+
 }   // namespace gzrespawn

@@ -2895,18 +2895,33 @@ long long g_gzKpWalks = 0, g_gzKpFirstSeen = 0, g_gzKpTooSoon = 0, g_gzKpPlayerH
 double g_gzKpDelayHours = gzrespawn::kKeeperDelayHours;   /* gz-respawn: the keeper walk's delay; TEST-ONLY `townres keeperdelay <hours>` changes it on THIS game */
 /* gz-respawn keeper walk: per group id (T2Wid), the in-game hour it was first seen keeper-dead on this game, the hour its last rebuild
    was asked, the town record it belongs to, the walk that last saw it, and the lines said for it (bits). MAIN THREAD. Kept across a
-   world teardown (the ids are the world's own; a group no longer seen at its town's walk, a keeper back, or a clock gone back clears
-   it); not kept across a game restart or a change of holder (the new holder notes its own hour). */
-struct GzKpNote { double since; double lastAsk; std::string tid; long long walk; unsigned said; int lastV; GzKpNote() : since(-1.0), lastAsk(-1.0), walk(0), said(0), lastV(-1) {} };   /* lastV: the last refusal said */
+   world teardown (the ids are the world's own; a keeper back or a clock gone back clears it; G28: a group not seen at its town's walk
+   for gzrespawn::kKeeperNoteForgetHours too); not kept across a game restart. G28: the holder's walk and the off-zone walk (a game that
+   runs the group without holding the zone) share it, so a hold that changes hands does not restart the delay on a game that saw it. */
+struct GzKpNote { double since; double lastAsk; std::string tid; long long walk; unsigned said; int lastV; double seenAt; double giveAt; int offList;
+                  GzKpNote() : since(-1.0), lastAsk(-1.0), walk(0), said(0), lastV(-1), seenAt(-1.0), giveAt(-1.0), offList(0) {} };   /* lastV: the last refusal said; G28: seenAt the last walk that saw it, giveAt the last give asked */
 std::map<std::string, GzKpNote> g_gzKpNotes;
 long long g_gzKpWalkSerial = 0;
+/* G28 (2026-12-08): THE ZONE'S HOLDER IS NOT THE GAME THAT RUNS THE GROUP (gzrespawn.h G28 block). MAIN THREAD, all of it.
+   g_gzKpAway: 1 while the keeper walk runs on a game that does not hold the town's zone (GzKeeperAway - it notes and gives, never
+   rebuilds); g_gzKwHeld / g_gzKwHolder / g_gzKwOther / g_gzKwSid: the walked town's T2HeldHere, the area map's holder slot, its
+   gzrespawn::KeeperOtherHolds and its stringID, set by the walk's caller for GzKeeperOne (its signature stays the tests'). */
+int g_gzKpAway = 0, g_gzKwHeld = 1, g_gzKwHolder = -1, g_gzKwOther = 0, g_gzKwRecWait = 0;
+std::string g_gzKwSid;
+std::map<std::string, TtTown> g_gzKpAwayT;   /* by town record id: the off-zone walk's own cadence and said-once set - never the clock's g_tt */
+struct GzKpGive { int slot; double at; std::string wid; GzKpGive() : slot(-1), at(-1.0) {} };
+std::map<void*, GzKpGive> g_gzKpGive;   /* by Platoon: a give asked (the holder's slot, the hour, the group id - checked again at the hand-over) */
+struct GzKwSeen { double at; int step; GzKwSeen() : at(-1.0), step(-1) {} };
+std::map<std::string, GzKwSeen> g_gzKwSeen;   /* by town record id + "|" + group id: the last [KEEPERWATCH] line's hour and step */
+long long g_gzKpAways = 0, g_gzKpGives = 0, g_gzKpGiveAsks = 0, g_gzKpGiveStale = 0, g_gzKwLines = 0;   /* keeperG28[awayWalks,givesAsked,giveSeenByHandoff,giveStale,watchLines] */
 long long g_t2DeadKept = 0;   /* T-4 fold 1 (LOW-2): owed / marked ids a dead town's walk kept (not resident groups this game runs) */
 long long g_t2DeadCleared = 0, g_t2DeadReSet = 0, g_t2DeadClearFault = 0, g_t2DeadNoIntact = 0, g_t2DeadRunsNone = 0;   /* T-1341: the engine's dead mark cleared here / found set again / the write faulted / kept (no intact resident group) / kept (no resident group run here) */
 std::set<std::string> g_t2DeadClearedTowns;   /* T-1341: towns whose dead mark this game cleared (the re-set watch; cleared at the world teardown) */
 std::set<std::string> g_t2ByteSaid;   /* T-4 design (d): towns whose byte-vs-living disagreement was said (once per town per load - fold 1 LOW-3: cleared at the world teardown) */
 
 static void T2Line(const std::string& s) { int sw_qd = kLogGateDrop;   /* T-1546 d */
-if ((sw_qd = QuietLogDecide(&s_rlT2Lines, "[TOWN] t2 line", LogKindKey(s), 0)) == kLogGateDrop) { ++g_t2LinesDropped; return; } ++g_t2Lines; RateLogOut(sw_qd, s); }
+const std::string gk = gzrespawn::LineKeyText(s);   /* G28: the key is the town and the group (or the line's kind) - LogKindKey stopped at the town's quote: one town silenced the others */
+if ((sw_qd = QuietLogDecide(&s_rlT2Lines, "[TOWN] t2 line", LogKeyOf(gk), LogKeyText(gk))) == kLogGateDrop) { ++g_t2LinesDropped; return; } ++g_t2Lines; RateLogOut(sw_qd, s); }
 static std::string T2GroupLine(const std::string& town, const std::string& list, int idx, const std::string& wid, int living, int orig, const std::string& what)
 {
     return "[TOWNS2] town '" + town + "' " + list + " " + N((long long)idx) + " id=" + wid + " living=" + N((long long)living) + "/" + N((long long)orig) + " -> " + what;
@@ -3826,6 +3841,78 @@ static void T2Walk(void* town, const std::string& tn, const float* tp, int nosig
         T2Line("[TOWNS2] town '" + tn + "' walked" + std::string(forced ? (nosight != 0 ? " (townres now nosight)" : " (townres now)") : "") + " residents=" + N((long long)nr) + " patrols=" + N((long long)np)
                + " budget[residents,patrols]=" + N((long long)br) + "," + N((long long)bp) + " living[residents,patrols]=" + N((long long)livR) + "," + N((long long)livP) + " picked=" + N((long long)picked) + " players=" + N((long long)npl));
 }
+/* G28: the walked town's facts for the watch and the give - its stringID, T2HeldHere, the area map's holder slot and whether another
+   in-world game holds it (gzrespawn::KeeperOtherHolds). MAIN THREAD */
+static void GzKwTownFacts(const std::string& sid, int sx, int sy, int held)
+{
+    g_gzKwSid = sid; g_gzKwHeld = held;
+    Sector s; s.x = sx; s.y = sy;
+    int fresh = 0;
+    g_gzKwHolder = AreaHolderSlotAgeTS(s, &fresh);
+    g_gzKwOther = gzrespawn::KeeperOtherHolds(fresh, g_gzKwHolder, StoreMySlot(), g_gzKwHolder >= 0 ? StoreRosterSlotInWorld(g_gzKwHolder) : 0);
+}
+/* G28: one group's [KEEPERWATCH] line (gzrespawn::KeeperWatchLine) when gzrespawn::KeeperWatchDue says so - every kKeeperWatchHours per
+   town and group, at once when its step changes; step kKwNone forgets the group's last line. The line goes to the incident log too
+   (incidentlog.h). platoon 0: the runner is not read. MAIN THREAD */
+static void GzKwSay(const std::string& tn, const std::string& tid, int sx, int sy, const std::string& wid, const char* list, void* platoon,
+                    const gzrespawn::KeeperFacts& kf, const GzKpNote* n, double now, int home, int step)
+{
+    const std::string k = tid + "|" + wid;
+    if (step == gzrespawn::kKwNone) { g_gzKwSeen.erase(k); return; }
+    GzKwSeen& w = g_gzKwSeen[k];
+    if (gzrespawn::KeeperWatchDue(w.at, w.step == step ? 1 : 0, now) == 0) return;
+    w.at = now; w.step = step;
+    gzrespawn::KeeperWatchIn in;
+    in.town = tn; in.sid = g_gzKwSid; in.group = wid; in.list = list; in.ax = sx; in.ay = sy; in.held = g_gzKwHeld; in.holderSlot = g_gzKwHolder;
+    if (platoon != 0) { int ru = -1, ot = -1; T2RunsHere(platoon, &ru, &ot); in.runner = ru >= 0 ? ru : ot; }
+    in.kf = kf; in.home = home; in.step = step; in.now = now;
+    const double delay = g_gzKpDelayHours;
+    if (n != 0) { in.noted = n->since; in.due = gzrespawn::KeeperDueHour(n->since, n->lastAsk, delay); }
+    in.next = gzrespawn::KeeperWatchNext(step, now, n != 0 ? n->since : -1.0, n != 0 ? n->lastAsk : -1.0, n != 0 ? n->giveAt : -1.0, delay);
+    ++g_gzKwLines;
+    DebugLog(gzrespawn::KeeperWatchLine(in));
+}
+/* G28: a town-level exit of the keeper walk (records not in, flags unread, town not alive, version wait, zone not live here, lists
+   unread) named for every group of the town this game has noted (nothing when none). MAIN THREAD */
+static void GzKwTown(const std::string& tn, const std::string& sid, const std::string& tid, int sx, int sy, int held, double now, int step)
+{
+    if (g_gzKpNotes.empty() || now < 0.0) return;
+    bool any = false;   /* a line due for one of the town's noted groups (the town check-up runs often: nothing else is read before) */
+    for (std::map<std::string, GzKpNote>::const_iterator it = g_gzKpNotes.begin(); it != g_gzKpNotes.end() && !any; ++it)
+    {
+        if (it->second.tid != tid) continue;
+        const std::map<std::string, GzKwSeen>::const_iterator w = g_gzKwSeen.find(tid + "|" + it->first);
+        if (w == g_gzKwSeen.end() || gzrespawn::KeeperWatchDue(w->second.at, w->second.step == step ? 1 : 0, now) != 0) any = true;
+    }
+    if (!any) return;
+    GzKwTownFacts(sid, sx, sy, held);
+    for (std::map<std::string, GzKpNote>::const_iterator it = g_gzKpNotes.begin(); it != g_gzKpNotes.end(); ++it)
+        if (it->second.tid == tid) GzKwSay(tn, tid, sx, sy, it->first, it->second.offList != 0 ? "offList" : "resident", 0, gzrespawn::KeeperFactsNone(), &it->second, now, -1, step);
+}
+/* G28: THE OFF-ZONE WALK'S DUE GROUP. This game does not hold the town's zone. Running the group's people, awake, while another in-world
+   game holds the zone, it asks the forced hand-over to give the group to that holder (GzKeeperGiveSlotOf, read by handoff.cpp
+   SquadPassOne where it keeps a squad its engine keeps): whole or none, the holder's answer, a refusal backs off, and only when the
+   holder is the receiver the hand-over picks. The holder runs it then and rebuilds it at its next keeper walk. Asked at most once per
+   delay (gzrespawn::KeeperSplitStep); the give stays wanted kKeeperGiveWindowHours. Nothing is rebuilt here. MAIN THREAD */
+static void GzKeeperAwayDue(const std::string& tn, const std::string& tid, int sx, int sy, const std::string& wid, const char* list, int idx, T2Grp& G,
+                            const gzrespawn::KeeperFacts& kf, GzKpNote& n, double now, double delay, const std::string& lead)
+{
+    int ru = -1, ot = -1;
+    const int runs = T2RunsHere(G.platoon, &ru, &ot);
+    if (runs != 0 && kf.awake != 1) { GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, -1, gzrespawn::kKwAsleepAway); return; }   /* only an awake squad can be handed over */
+    const int split = gzrespawn::KeeperSplitStep(0, runs, g_gzKwOther, n.giveAt, now, delay);
+    if (split == gzrespawn::kKsGive)
+    {
+        n.giveAt = now;
+        GzKpGive g; g.slot = g_gzKwHolder; g.at = now; g.wid = wid;
+        g_gzKpGive[G.platoon] = g;
+        ++g_gzKpGives;
+        T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "due (keeper dead since " + gzrespawn::KeeperHourText(n.since) + "): this game runs it but slot " + N((long long)g_gzKwHolder)
+               + " holds the zone - given to that game by the hand-over (whole or none, its answer decides, a refusal backs off), which rebuilds it at its next keeper walk; asked again no sooner than "
+               + TtHours(delay) + " h"));
+    }
+    GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, -1, gzrespawn::KeeperWatchOfSplit(split));
+}
 /* gz-respawn keeper walk: one group (a resident, or an awake off-list group whose home is the town). Its keeper's state
    (gzrespawn::KeeperDeadWhy); a keeper-dead group is noted at its first sighting (the in-game hour), and once gzrespawn::KeeperDue says
    its delay has passed it is judged by coopt2::GroupVerdict with `seen` = the home test (GzKeeperSeen): queued for the same
@@ -3836,19 +3923,24 @@ static void GzKeeperOne(TtTown& T, const std::string& tn, const char* list, int 
                         const std::string& tid, int sx, int sy, double now, long long serial, int npl, const float* plx, const float* plz, int peerSec, int room, int offList, int* dead, int* queued)
 {
     gzrespawn::KeeperFacts kf = gzrespawn::KeeperFactsNone();
-    if (m.counted != 0 && m.whole != 0 && m.canRefresh != 0) GzKeeperFacts(G.platoon, &kf);
+    if (m.counted != 0) GzKeeperFacts(G.platoon, &kf);   /* G28: read for a group not whole or a slave group too (reads only) - its exit is named when its keeper is dead */
     const int why = gzrespawn::KeeperDeadWhy(m, kf, 0);
     const std::string wid = T2Wid(G.platoon);
-    const std::string lead = "keeper rule (gz-respawn)" + std::string(offList != 0 ? ", OFF the town's lists (its home is this town)" : "") + ": ";
+    const std::string lead = "keeper rule (gz-respawn)" + std::string(offList != 0 ? ", OFF the town's lists (its home is this town)" : "")
+                           + std::string(g_gzKpAway != 0 ? ", on a game that does not hold the zone (G28: noted and given, never rebuilt here)" : "") + ": ";
+    const int seenDead = gzrespawn::KeeperDeadSeen(kf);
     if (wid == "?" || !towntime::TtSidOk(wid))
     {
         if (why == gzrespawn::kKpPicked && T.said.insert(std::make_pair(wid + "|" + tn + "|gzKpNoId", 1)).second)
             T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "the trader group's keeper is dead, but its id cannot be read - it cannot be noted (" + GzKeeperFactsText(kf) + ")"));
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, 0, now, -1, gzrespawn::KeeperWatchBefore(why, seenDead, 0, 0, gzrespawn::kKdFirst));
         return;
     }
     std::map<std::string, GzKpNote>::iterator ni = g_gzKpNotes.find(wid);
     if (gzrespawn::KeeperKeepNote(why) == 0)
     {
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, ni != g_gzKpNotes.end() ? &ni->second : 0, now, -1,
+                gzrespawn::KeeperWatchBefore(why, seenDead, ni != g_gzKpNotes.end() ? 1 : 0, 1, gzrespawn::kKdDue));
         if (ni != g_gzKpNotes.end())
         {
             if (why == gzrespawn::kKpKeeperLives)
@@ -3859,10 +3951,11 @@ static void GzKeeperOne(TtTown& T, const std::string& tn, const char* list, int 
     }
     if (why == gzrespawn::kKpUnread)
     {
-        if (ni != g_gzKpNotes.end()) ni->second.walk = serial;
+        if (ni != g_gzKpNotes.end()) { ni->second.walk = serial; ni->second.seenAt = now; }
         ++g_gzKpUnread;
         if (T.said.insert(std::make_pair(wid + "|gzKpUnread", 1)).second)
             T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "its keeper cannot be told (" + GzKeeperFactsText(kf) + ") - looked at again at the next keeper walk"));
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, ni != g_gzKpNotes.end() ? &ni->second : 0, now, -1, gzrespawn::kKwFactsUnread);
         return;
     }
     if (why == gzrespawn::kKpAsleep && ni == g_gzKpNotes.end()) return;   /* asleep and never seen keeper-dead here: nothing can be told */
@@ -3870,20 +3963,22 @@ static void GzKeeperOne(TtTown& T, const std::string& tn, const char* list, int 
     const double delay = g_gzKpDelayHours;
     if (ni == g_gzKpNotes.end())
     {   /* THE FIRST SIGHTING: the hour is noted; the delay runs from it */
-        GzKpNote n; n.since = now; n.tid = tid; n.walk = serial; n.said = kGzSaidFirst;
+        GzKpNote n; n.since = now; n.tid = tid; n.walk = serial; n.said = kGzSaidFirst; n.seenAt = now; n.offList = offList;
         g_gzKpNotes[wid] = n;
         ++g_gzKpFirstSeen; if (offList != 0) ++g_gzKpOffList;
         T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "the trader group's keeper is dead - first seen at " + gzrespawn::KeeperHourText(now) + "; rebuilt whole from "
                + gzrespawn::KeeperHourText(now + delay) + " once no player is in or in front of its home (" + GzHomeText(G) + "); dead=" + N((long long)G.f.dead) + " (" + GzKeeperFactsText(kf) + ")"));
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &g_gzKpNotes[wid], now, -1, gzrespawn::kKwFirstSeen);
         return;
     }
     GzKpNote& n = ni->second;
-    n.walk = serial; n.tid = tid;
+    n.walk = serial; n.tid = tid; n.seenAt = now; n.offList = offList;
     const int due = gzrespawn::KeeperDue(n.since, n.lastAsk, now, delay);
     if (due == gzrespawn::kKdClockBack)
     {
         T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "the world's clock went back (noted at " + gzrespawn::KeeperHourText(n.since) + ", now " + gzrespawn::KeeperHourText(now) + ") - noted again now"));
-        n.since = now; n.lastAsk = -1.0; n.said = kGzSaidFirst; n.lastV = -1;
+        n.since = now; n.lastAsk = -1.0; n.said = kGzSaidFirst; n.lastV = -1; n.giveAt = -1.0;
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, -1, gzrespawn::kKwClockBack);
         return;
     }
     if (due == gzrespawn::kKdTooSoon || due == gzrespawn::kKdRetryWait)
@@ -3893,13 +3988,17 @@ static void GzKeeperOne(TtTown& T, const std::string& tn, const char* list, int 
             T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "waiting (too soon): " + TtHours(gzrespawn::KeeperHoursLeft(n.since, n.lastAsk, now, delay)) + " in-game hour(s) left - "
                    + (due == gzrespawn::kKdTooSoon ? "the keeper was noticed dead at " + gzrespawn::KeeperHourText(n.since) + " and comes back " + TtHours(delay) + " h after"
                                                    : "its last rebuild, asked at " + gzrespawn::KeeperHourText(n.lastAsk) + ", did not bring the keeper back; asked again " + TtHours(delay) + " h after it")));
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, -1, due == gzrespawn::kKdTooSoon ? gzrespawn::kKwTooSoon : gzrespawn::kKwRetryWait);
         return;
     }
     /* DUE: the walk's own refusals, with the home test as its sight */
     int ru = -1, ot = -1;
+    if (g_gzKpAway != 0) { GzKeeperAwayDue(tn, tid, sx, sy, wid, list, idx, G, kf, n, now, delay, lead); return; }   /* G28: the off-zone walk gives, it never rebuilds */
     if (T2RunsHere(G.platoon, &ru, &ot) == 0)
     {
-        if (GzSayOnce(n, kGzSaidNotRun)) T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "due, but not run here (" + T2RunnerText(ru, ot) + ") - left to the game that runs it; looked at again at the next keeper walk"));
+        if (GzSayOnce(n, kGzSaidNotRun)) T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "due, but not run here (" + T2RunnerText(ru, ot)
+                                                            + ") - G28: the game that runs it gives it to this game (the zone's holder) by the hand-over, then it is rebuilt here; looked at again at the next keeper walk"));
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, -1, gzrespawn::KeeperWatchOfSplit(gzrespawn::KeeperSplitStep(1, 0, g_gzKwOther, n.giveAt, now, delay)));
         return;
     }
     G.f.marked = 1;
@@ -3916,6 +4015,7 @@ static void GzKeeperOne(TtTown& T, const std::string& tn, const char* list, int 
         ++g_gzKpPlayerHome;
         if (GzSayOnce(n, kGzSaidHome)) T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "waiting (a player is in or in front of its home: " + GzHomeText(G) + "; " + since + ") - looked at again every "
                                                           + TtHours(gzrespawn::kKeeperCheckHours) + " in-game hours"));
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, G.f.seen, gzrespawn::KeeperWatchOfAct(act, v, 1));
         return;
     }
     if (act == gzrespawn::kKaMarkAsleep)
@@ -3924,10 +4024,12 @@ static void GzKeeperOne(TtTown& T, const std::string& tn, const char* list, int 
         {
             ++g_gzKpMarkedAsleep; n.lastAsk = now;
             if (GzSayOnce(n, kGzSaidAsleep)) T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "asleep - given the engine's own mark: the engine rebuilds it whole at its own wake (" + since + ")"));
+            GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, G.f.seen, gzrespawn::KeeperWatchOfAct(act, v, 1));
             return;
         }
         ++g_gzKpRefused;
         if (n.lastV != coopt2::kVerdicts) { n.lastV = coopt2::kVerdicts; T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "asleep - its mark could not be written; looked at again at the next keeper walk")); }
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, G.f.seen, gzrespawn::KeeperWatchOfAct(act, v, 0));
         return;
     }
     if (act == gzrespawn::kKaRefused)
@@ -3940,14 +4042,16 @@ static void GzKeeperOne(TtTown& T, const std::string& tn, const char* list, int 
             T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "waiting (refused: " + std::string(v == coopt2::kAsleep ? "asleep - " : "") + coopt2::VerdictName(sv)
                    + (sv == coopt2::kUniqueUnknown || sv == coopt2::kSubSquads ? T2RecipeWhy(rc) : std::string()) + "; " + since + ") - looked at again at the next keeper walk"));
         }
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, G.f.seen, gzrespawn::KeeperWatchOfAct(act, sv, 1));   /* notHeld: THE BORDER CASE (a member outside the held area) - named, not settled */
         return;
     }
     if (act != gzrespawn::kKaRebuild) return;
-    for (size_t q = 0; q < g_t2Queue.size(); ++q) if (T2SameHand(g_t2Queue[q].h, hh)) return;   /* already queued (by this walk or the 5-day walk) */
+    for (size_t q = 0; q < g_t2Queue.size(); ++q) if (T2SameHand(g_t2Queue[q].h, hh)) { GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, G.f.seen, gzrespawn::kKwQueued); return; }   /* already queued (by this walk or the 5-day walk) */
     if (g_t2Queue.size() >= kT2QueueCap)
     {
         ++g_t2Skip[kT2xQueueFull];
         if (GzSayOnce(n, kGzSaidQueueFull)) T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "due, but the rebuild queue is full - looked at again at the next keeper walk"));
+        GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, G.f.seen, gzrespawn::kKwQueueFull);
         return;
     }
     T2Q q;
@@ -3959,6 +4063,7 @@ static void GzKeeperOne(TtTown& T, const std::string& tn, const char* list, int 
     ++*queued;
     T2Line(T2GroupLine(tn, list, idx, wid, G.f.living, G.orig, lead + "queued for its rebuild (" + since + "; nobody in or in front of its home: " + GzHomeText(G) + "; the town's budget room "
            + N((long long)room) + " - not applied to the keeper rule)"));
+    GzKwSay(tn, tid, sx, sy, wid, list, G.platoon, kf, &n, now, G.f.seen, gzrespawn::kKwQueued);
 }
 /* gz-respawn (owner decisions 2026-12-08): THE KEEPER WALK of one town, on the holder (GzKeeperCheck). Both lists read (the patrols
    only for the marker's running total - said as the budget room, not applied); each resident group, then each awake group whose home
@@ -3975,6 +4080,7 @@ static void GzKeeperWalk(void* town, const std::string& tn, const float* tp, con
     {
         ++g_gzKpNotWalked;
         if (T.gzKpWhy != "listsUnread") { T.gzKpWhy = "listsUnread"; T2Line("[TOWNS2] town '" + tn + "' keeper walk (gz-respawn): its population lists could not be read whole - not walked; looked at again in " + TtHours(gzrespawn::kKeeperCheckHours) + " in-game hours"); }
+        GzKwTown(tn, g_gzKwSid, tid, sx, sy, g_gzKwHeld, now, gzrespawn::kKwListsUnread);   /* G28 */
         return;
     }
     std::memset(on, 0, sizeof(on));
@@ -3989,6 +4095,7 @@ static void GzKeeperWalk(void* town, const std::string& tn, const float* tp, con
             {
                 ++g_gzKpNotWalked;
                 if (T.gzKpWhy != "groupUnread") { T.gzKpWhy = "groupUnread"; T2Line("[TOWNS2] town '" + tn + "' keeper walk (gz-respawn): " + std::string(k == 0 ? "resident " : "patrol ") + N((long long)i) + " could not be read (step=" + N((long long)G.ok) + ") - not walked"); }
+                GzKwTown(tn, g_gzKwSid, tid, sx, sy, g_gzKwHeld, now, gzrespawn::kKwGroupUnread);   /* G28 */
                 return;
             }
             if (G.ok != 1) continue;
@@ -4042,8 +4149,9 @@ static void GzKeeperWalk(void* town, const std::string& tn, const float* tp, con
             GzKeeperOne(T, tn, "offList", -1, h, G, m, tp, tid, sx, sy, now, serial, npl, plx, plz, peerSec, room, 1, &dead, &queued);
         }
     for (std::map<std::string, GzKpNote>::iterator it = g_gzKpNotes.begin(); it != g_gzKpNotes.end(); )
-    {   /* a noted group of this town no longer seen (gone from the lists and from the awake off-list groups): its note is dropped */
-        if (it->second.tid == tid && it->second.walk != serial) g_gzKpNotes.erase(it++);
+    {   /* a noted group of this town no longer seen (gone from the lists and from the awake off-list groups): G28 - its note is kept
+           gzrespawn::kKeeperNoteForgetHours from the last walk that saw it (a hold that goes back and forth does not restart the delay), then dropped */
+        if (it->second.tid == tid && it->second.walk != serial && gzrespawn::KeeperNoteForget(it->second.seenAt, now) != 0) { g_gzKwSeen.erase(tid + "|" + it->first); g_gzKpNotes.erase(it++); }
         else ++it;
     }
     if ((dead > 0 || queued > 0) && T.said.insert(std::make_pair("gzKpWalk|" + N((long long)dead) + "|" + N((long long)queued), 1)).second)
@@ -4057,7 +4165,9 @@ static void GzKeeperWalk(void* town, const std::string& tn, const float* tp, con
 static void GzKeeperCheck(void* town, const std::string& tn, const float* tp, const std::string& key, const std::string& tid, int sx, int sy, TtTown& T, double now, int flagsOk, int byteDead, int forced)
 {
     if (gzrespawn::KeeperCheckDue(T.gzKpAt, now, forced ? 1 : 0) == 0) return;
+    g_gzKwRecWait = 1;   /* G28: left at 1 by the return just below - Towns2Check names that exit (recordsWait) */
     if (StoreAreaDoneXY(sx, sy, StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateTown) == 0) return;   /* the area's records first, as the clock (not stamped: looked at again at the next check-up) */
+    g_gzKwRecWait = 0;
     T.gzKpAt = now;
     std::string why;
     if (flagsOk == 0) why = "flagsUnread";
@@ -4084,9 +4194,47 @@ static void GzKeeperCheck(void* town, const std::string& tn, const float* tp, co
     {
         ++g_gzKpNotWalked;
         if (T.gzKpWhy != why) { T.gzKpWhy = why; T2Line("[TOWNS2] town '" + tn + "' keeper walk (gz-respawn): not walked (" + why + ") - looked at again in " + TtHours(gzrespawn::kKeeperCheckHours) + " in-game hours"); }
+        GzKwTown(tn, key, tid, sx, sy, 1, now, why == "flagsUnread" ? gzrespawn::kKwFlagsUnread : (why == "versionWait" ? gzrespawn::kKwVersionWait : gzrespawn::kKwTownNotAlive));   /* G28 */
         return;
     }
+    GzKwTownFacts(key, sx, sy, 1);   /* G28: the watch's town facts (held here) */
+    g_gzKpAway = 0;
     GzKeeperWalk(town, tn, tp, tid, sx, sy, now, T);
+}
+/* G28: THE OFF-ZONE WALK - the keeper walk on a game that does not hold the town's zone (Towns2Check, before its return at held != 1).
+   Its own cadence (gzrespawn::KeeperCheckDue on g_gzKpAwayT, never the clock's record), once the area's records are in and the town's
+   flags read. Zone not live here (held -2): not walked - the group's people are not here; the town's noted groups are named
+   zoneNotLive. GzKeeperWalk with g_gzKpAway = 1: it notes (the same notes as the holder's walk) and gives (GzKeeperAwayDue), it never
+   queues a rebuild. MAIN THREAD */
+static void GzKeeperAway(void* town, const std::string& tn, const float* tp, const std::string& key, const std::string& tid, int sx, int sy, int held, int flagsOk)
+{
+    if (town == 0 || tid.empty() || (held == -2 && g_gzKpNotes.empty())) return;
+    const double now = TtNow();
+    if (now < 0.0) return;
+    if (held == -2) { GzKwTown(tn, key, tid, sx, sy, held, now, gzrespawn::kKwZoneNotLive); return; }
+    TtTown& A = g_gzKpAwayT[tid];
+    if (gzrespawn::KeeperCheckDue(A.gzKpAt, now, 0) == 0) return;
+    if (StoreAreaDoneXY(sx, sy, StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateTown) == 0) { GzKwTown(tn, key, tid, sx, sy, held, now, gzrespawn::kKwRecordsWait); return; }
+    A.gzKpAt = now;
+    if (flagsOk == 0) { GzKwTown(tn, key, tid, sx, sy, held, now, gzrespawn::kKwFlagsUnread); return; }
+    GzKwTownFacts(key, sx, sy, held);
+    ++g_gzKpAways;
+    g_gzKpAway = 1;
+    GzKeeperWalk(town, tn, tp, tid, sx, sy, now, A);
+    g_gzKpAway = 0;
+}
+/* G28 (handoff.cpp SquadPassOne, where it keeps a squad its engine keeps): >= 0 = the keeper walk asks the forced hand-over to give this
+   group (a Platoon) to that slot - the holder of its town's zone - now; -1 = no give wanted (none asked, its window passed, the clock
+   unread, or the pointer is now another group's: its id is checked again). MAIN THREAD */
+static int GzKeeperGiveSlotOf(void* platoon)
+{
+    if (platoon == 0 || g_gzKpGive.empty()) return -1;
+    std::map<void*, GzKpGive>::iterator it = g_gzKpGive.find(platoon);
+    if (it == g_gzKpGive.end()) return -1;
+    const double now = TtNow();
+    if (now < 0.0 || gzrespawn::KeeperGiveWanted(it->second.at, now) == 0 || T2Wid(platoon) != it->second.wid) { ++g_gzKpGiveStale; g_gzKpGive.erase(it); return -1; }
+    ++g_gzKpGiveAsks;
+    return it->second.slot;
 }
 /* The 0x92BE50 post-hook's second check (beside RefillCheck): holder only, zone live, every 5 in-game days per town. */
 static void Towns2Check(void* town)
@@ -4116,6 +4264,7 @@ static void Towns2Check(void* town)
         if (fi != g_t2Forced.end() || ki != g_t2Kill.end() || si != g_t2Show.end())
             T2ForcedSkip(key, tn, held == -2 ? std::string("its zone is not live on this game - only the game that holds it acts")
                                              : "this game does not hold its zone (held=" + N((long long)held) + ") - the holder acts");
+        GzKeeperAway(town, tn, tp, key, tid, tsec.x, tsec.y, held, flagsOk);   /* G28: the off-zone keeper walk - notes, and gives a group this game runs to the zone's holder */
         return;
     }
     ++g_t2Checks;
@@ -4131,6 +4280,7 @@ static void Towns2Check(void* town)
     T.pos[0] = tp[0]; T.pos[1] = tp[1]; T.pos[2] = tp[2];
     T.holding = 1;
     GzKeeperCheck(town, tn, tp, key, tid, tsec.x, tsec.y, T, now, flagsOk, townDead, forced);   /* gz-respawn (2026-12-08): the keeper walk's own cadence (every 2 in-game hours), beside the 5-day clock and whatever it is doing */
+    if (g_gzKwRecWait != 0) { g_gzKwRecWait = 0; GzKwTown(tn, key, tid, tsec.x, tsec.y, 1, now, gzrespawn::kKwRecordsWait); }   /* G28: the keeper walk's silent records wait, named */
     if (T.w.active != 0) { ++g_ttPendingWait; return; }   /* a walk's queued groups are not all committed yet: its end decides the clock */
     /* RECORDS FIRST (T-1279): the clock is judged only once the world server's records of the town's area are all in - the feed's
        AREA_DONE for this area (or the whole snapshot's), which the drain applies behind the records sent before it; reset at every
@@ -4484,7 +4634,8 @@ static void Towns2Report()
              + " versionAsk[asked,wouldSwitch,walked,fault]=" + N(g_t2VaAsked) + "," + N(g_t2VaWould) + "," + N(g_t2VaWalked) + "," + N(g_t2VaFault)
              + " gzKeeper[walks,firstSeen,tooSoon,playerHome,refused,queued,asked,rebuilt,keeperBack,markedAsleep,unread,offList,offListQueued,notWalked]=" + N(g_gzKpWalks) + "," + N(g_gzKpFirstSeen) + "," + N(g_gzKpTooSoon)
              + "," + N(g_gzKpPlayerHome) + "," + N(g_gzKpRefused) + "," + N(g_gzKpQueued) + "," + N(g_gzKpAsked) + "," + N(g_gzKpRebuilt) + "," + N(g_gzKpBack) + "," + N(g_gzKpMarkedAsleep)
-             + "," + N(g_gzKpUnread) + "," + N(g_gzKpOffList) + "," + N(g_gzKpOffListQueued) + "," + N(g_gzKpNotWalked) + " keeperNotes=" + N((long long)g_gzKpNotes.size()) + " keeperDelay=" + TtHours(g_gzKpDelayHours) + "h");
+             + "," + N(g_gzKpUnread) + "," + N(g_gzKpOffList) + "," + N(g_gzKpOffListQueued) + "," + N(g_gzKpNotWalked) + " keeperNotes=" + N((long long)g_gzKpNotes.size()) + " keeperDelay=" + TtHours(g_gzKpDelayHours) + "h"
+             + " keeperG28[awayWalks,givesAsked,giveSeenByHandoff,giveStale,watchLines]=" + N(g_gzKpAways) + "," + N(g_gzKpGives) + "," + N(g_gzKpGiveAsks) + "," + N(g_gzKpGiveStale) + "," + N(g_gzKwLines));
     DebugLog("[TOWNTIME] REPORT records=" + N((long long)g_tt.size()) + " arrived=" + N(g_ttArrived) + " taken=" + N(g_ttTaken) + " older=" + N(g_ttOlder) + " bad=" + N(g_ttBad)
              + " seeded=" + N(g_ttSeeded) + " written=" + N(g_ttWritten) + " echoed=" + N(g_ttEchoed) + " notSent=" + N(g_ttNotSent) + " refused=" + N(g_ttRefused)
              + " periodWalks=" + N(g_ttFinished) + " owedWalks=" + N(g_ttOwedWalks) + " notWalked=" + N(g_ttNotWalked) + " asleepMarked=" + N(g_ttAsleepMarked)
@@ -4498,7 +4649,8 @@ static void Towns2Report()
     for (std::map<std::string, int>::const_iterator k = g_t2Kill.begin(); k != g_t2Kill.end(); ++k)
         DebugLog("[TOWNS2] townres kill '" + RfStr(k->first.c_str()) + "' " + N((long long)(k->second & kT2KillCountMask)) + " still pending on this game - no check-up of that town has come here while this game holds it");
 }
-static void Towns2Teardown() { RaidRollRecTeardown(); RaidCampRecTeardown(); g_t2Queue.clear(); g_t2Verify.clear(); g_tt.clear(); g_t2WhyAt.clear(); g_t2GenOut.clear(); g_t2GenWorld = coop::WorldStateGeneration(); }   /* hands, holds and range sightings belong to the world that made them; the TEST targets stay */
+static void Towns2Teardown() { RaidRollRecTeardown(); RaidCampRecTeardown(); g_t2Queue.clear(); g_t2Verify.clear(); g_tt.clear(); g_t2WhyAt.clear(); g_t2GenOut.clear(); g_t2GenWorld = coop::WorldStateGeneration();
+                               g_gzKpGive.clear(); g_gzKpAwayT.clear(); g_gzKpAway = 0; g_gzKwRecWait = 0; }   /* hands, holds and range sightings belong to the world that made them; the TEST targets stay. G28: a give names a Platoon of this world; the off-zone cadence starts again */
 /* T-392 (owner 335 a): THE SECOND CHANCE. Run from the post-hook on the engine's own per-town check-up, after the engine's
    check-up and before RefillCheck, so a bar settled here is then topped up by the refill's own rules. MAIN THREAD.
    WHY THIS IS NOT THE RE-OFFER P8e-b DELETED (review-p8e C-2): that pass called the engine through a Town* cached for up to
@@ -8127,6 +8279,7 @@ void RaidRollInstall(uintptr_t base)
 }
 } // namespace coop
 namespace coop { int TownGenTownSid(void* town, char* out, int cap) { return TownSidPod(town, out, cap); } }
+namespace coop { int TownGenKeeperGiveSlot(void* platoon) { return GzKeeperGiveSlotOf(platoon); } }   /* G28: handoff.cpp SquadPassOne - the keeper walk's give (GzKeeperGiveSlotOf). MAIN THREAD */
 namespace coop { void TownGenNobodyYetCharacter(int sx, int sy, void* caller) { T1261NobodyYet(3, std::string(), sx, sy, caller); } }   /* see towngen.h */
 namespace coop { int TownGenTownPos(void* town, float* pos) { return (town == 0 || pos == 0) ? 0 : TownPosPod(town, pos); } }   /* see towngen.h */
 namespace coop { int TownGenPlayerPositions(float* x, float* z, int cap, int* over) { int o = 0; const int n = (x == 0 || z == 0 || cap <= 0) ? -1 : T2PlayersBounded(x, z, cap, &o); if (over != 0) *over = o; return n; } }   /* T-1494: see towngen.h */

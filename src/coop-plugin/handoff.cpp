@@ -3197,14 +3197,21 @@ static void SquadPassOne(void* ap, const std::vector<unsigned int>& run, bool so
        -1 (unreadable): this pass skips the squad; the next tick decides. */
     const int keepHere = EngineKeepsHere(lx, lz);
     if (keepHere < 0) { ++g_keepReadFailForced; return; }
-    if (keepHere == 1) { g_keepNoted.erase(key); g_niwNoted.erase(key); return; }
+    /* G28 (towngen.cpp TownGenKeeperGiveSlot): a trader group whose keeper has been dead the full delay, run here while another in-world game holds
+       its town's zone, is GIVEN to that holder by this same forced hand-over (whole or none, its answer, a refusal backs off) even though
+       this game's engine keeps it - only to that holder (below); the holder rebuilds it. -1 = no give wanted: the sticky rule as before. */
+    extern int TownGenKeeperGiveSlot(void* platoon);   /* towngen.cpp (namespace coop) */
+    const int gzGive = isSquad ? TownGenKeeperGiveSlot(sv.platoon) : -1;
+    if (gzGive >= 0) reason = "FORCED (G28 keeper give to the zone's holder)";   /* given whatever this engine keeps */
+    else if (keepHere == 1) { g_keepNoted.erase(key); g_niwNoted.erase(key); return; }
     /* T-1484 (owner 1894, F2068): the stored spot is only half the game's test - a member this game runs whose LIVE spot this game's
        engine keeps keeps the squad awake (unless the squad is permanent: the stored spot alone, as before). A read that failed: this
        pass skips the squad, as an unreadable stored spot does. A trader decided by its home (kDecideHome) keeps today's rule.
        Fold (review MEDIUM 1): handed over with no member in the stored spot's area (a dead squad's stored spot is where it died), the
        receivers are chosen by the first member's live spot (ox, oz); a permanent squad keeps the stored spot (the old fault, F2068). */
     float ox = lx, oz = lz;   /* the spot the receivers are chosen by */
-    if (isSquad && decidedBy == coopsquad::kDecideSquad)
+    if (gzGive >= 0) { /* G28: the give is its town walk's decision - no member keep test */ }
+    else if (isSquad && decidedBy == coopsquad::kDecideSquad)
     {
         int byMember = 0;
         const int live = SquadLiveKeepAt(key, sv, run, lx, lz, &byMember, &ox, &oz);
@@ -3218,6 +3225,7 @@ static void SquadPassOne(void* ap, const std::vector<unsigned int>& run, bool so
     std::vector<int> rcv; int holderSeen = -1, notInWorld = 0, notKeep = 0;
     const int nr = ReceiversFor(os, ox, oz, std::vector<int>(), &rcv, &holderSeen, &notInWorld, &notKeep);
     if (notInWorld > 0 && g_niwNoted.insert(key).second) ++g_holderNotInWorld;   /* a game with the area loaded but not IN_WORLD was passed over */
+    if (gzGive >= 0 && (nr <= 0 || rcv[0] != gzGive)) return;   /* G28: given only when the zone's holder is the very receiver picked; else it stays (the walk asks again later) */
     if (nr <= 0)
     {
         if (g_keepNoted.insert(key).second)
@@ -3281,7 +3289,7 @@ static void SquadPassOne(void* ap, const std::vector<unsigned int>& run, bool so
     g_pending[key] = p;
     { ForcedTry f; f.target = target; f.x = os.x; f.y = os.y; f.refused = 0; g_forcedTry[key] = f; }   /* its ACK says whether to back off */
     const std::string q(1, (char)34);
-    DebugLog("[XFER] -> squad leader=" + N(key) + " members=" + N((long long)p.members.size()) + " sector=" + SectorString(os) + " (my player sector " + SectorString(mine) + ") " + reason + " to slot " + N((long long)target) + " keepHere=0 listed=" + N((long long)listedHere) + " lentWhole=" + N((long long)p.lentWhole) + " worldWhole=" + N((long long)(p.worldWhole != 0 ? 1 : 0)));
+    DebugLog("[XFER] -> squad leader=" + N(key) + " members=" + N((long long)p.members.size()) + " sector=" + SectorString(os) + " (my player sector " + SectorString(mine) + ") " + reason + " to slot " + N((long long)target) + " keepHere=" + N((long long)keepHere) + " listed=" + N((long long)listedHere) + " lentWhole=" + N((long long)p.lentWhole) + " worldWhole=" + N((long long)(p.worldWhole != 0 ? 1 : 0)));
     SW_DEVLOG("[VERDICT] {" + q + "ev" + q + ":" + q + "xfer_out" + q + "," + q + "leader" + q + ":" + N(key) + "," + q + "members" + q + ":" + N((long long)p.members.size())
              + "," + q + "sector" + q + ":" + q + SectorString(os) + q + "," + q + "forced" + q + ":" + (forced ? "1" : "0") + "," + q + "reason" + q + ":" + q + reason + q + "," + q + "tick" + q + ":" + N(g_tick) + "}");
 }

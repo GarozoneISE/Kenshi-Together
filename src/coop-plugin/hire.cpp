@@ -45,12 +45,28 @@
 #include "game/Character.h"
 #include "game/Faction.h"
 #include "game/hand.h"
+#include "game/GameData.h"          // animal sale trial: the trader's squad template lists "animals" / "animals2" (read only)
+#include "combat.h"                 // animal sale trial: ReadAnimalAge01 - the animal test and its age (+0x700)
+#include "stats.h"                  // animal sale trial: StatsReadOwned - the six stats of the offer
+#include "../common/animalsale.h"   // animal sale trial: the offer, its bounds and the grey line (pure, offline-tested)
 #include "hooks.h"   /* mig1: coop::AddHook (own MinHook) */
 #include "worldsync.h"   /* PauseSnapshot: the paused flag and the speed for the editorstate line */
 #include "../common/editorstate.h"
 #include "peace.h"          // T-1194 (T2029): the peace lever's flag, gate and talk counters
 #include "../common/peacegate.h"   // T-1194 (T2029): TalkAttackMask / TalkAttackDrop - a talk line's attack results under peace
 #include <mygui/MyGUI_Widget.h>
+#include <mygui/MyGUI_Gui.h>               // animal sale window (2026-12-08): built as the CAGE / FALLEN windows are - the game's skins, in code
+#include <mygui/MyGUI_Button.h>
+#include <mygui/MyGUI_TextBox.h>
+#include <mygui/MyGUI_EditBox.h>
+#include <mygui/MyGUI_Window.h>
+#include <mygui/MyGUI_RenderManager.h>
+#include <mygui/MyGUI_WidgetManager.h>
+#include <mygui/MyGUI_IUnlinkWidget.h>
+#include <mygui/MyGUI_ResourceManager.h>   // animal sale window: the window font's accents (as bugreport.cpp finds its fonts)
+#include <mygui/MyGUI_IFont.h>
+#include "soak.h"                          // animal sale window: GameplayRunning
+#include "../common/playerstab.h"          // animal sale window: EscapeHash - a '#' in a name is shown as itself, never a colour code
 #include <float.h>   /* _finite: a non-finite speed prints ? */
 #include <Windows.h>
 #include <cstddef>
@@ -67,6 +83,7 @@
 static swlogbudget::Gate s_rlLinesLogged;   /* [HIRE] line person */
 
 namespace coop {
+long long ItInvItemCount(::Inventory* inv);   // items.cpp: every item in every section, -1 unreadable (animal sale: the bag must be empty)
 namespace {
 
 unsigned long long kDoActionsRva = 0; static AddrReg kDoActionsRva_reg("DialogueDoActions", &kDoActionsRva);           /* Steam_1.0.65 0x67FAD0 Dialogue::_doActions */
@@ -1018,6 +1035,700 @@ void BuyDrain(bool blocked)
     if (blocked) return;
     BuyRun();
 }
+
+// ---- ANIMAL SALE, THE SHORT TRIAL AND THE [ANIMALSALE] MEASURE (2026-12-08, conseil/seances/2026-12-08-vente-animaux/ETUDE.md) ----
+// READS ONLY: nothing is written and no engine function is called but readers (hand::getCharacter, the race, the stats); no money,
+// no character, no item moves. Once per animal buying window - the engine's current trading window (TradingWindowCurrent, its
+// handler at +0xD0) whose handler's vtable entry 0 is AnimalBuyingConfirm (MinHook patches that function's code; the vtable still
+// names its address) - at the safe point, MAIN THREAD:
+//   - every row (+0x20 rows, +0x28 count, 0x68 each, as BuyTickedRowsPod): its character (the row's hand), race, age (+0x700), six
+//     stats, the engine's price (+0x20), whether it is a member of the trader's squad and its squad role (Character +0x650 AI ->
+//     +0x20 orders -> +0x25C, P323's read of decomp_620b30) - lot B0: does the list come from the trader's squad?
+//   - the trader (handler +0x8): faction, purse (KeeperPot), squad (its members; the animals in it that the window does not list),
+//     the squad's refresh deadline (Platoon +0x1F8, items.cpp kPlatoonRefresh) and rebuild mark (Platoon +0x118, towngen.cpp), its
+//     template (Platoon +0x108) and the template's "animals" / "animals2" entries (race, three values: the maximum per species);
+//   - this game's own living player-faction animals within kAsOwnLogUnits, and for each within animalsale::kNearUnits of the trader
+//     the offer animalsale.h computes (its name, two stats and its bag's item count kept for the window), and how near the trader
+//     the nearest of this player's people stands (the windows close when none is near, animalsale::KeepNear).
+// The log block is written once per window (its first read), kAsLogWindowsMax windows a run (then counted). The window is read
+// again every kAsRefreshMs while it stays open, for the mod's window only (no line). The offers show in THE ANIMAL SALE WINDOWS
+// (below); the grey chat line is only their fallback, when the windows cannot be made (logged).
+const int kAsRowsCap = 32, kAsOwnCap = 16, kAsLogWindowsMax = 60;
+const float kAsOwnLogUnits = 2000.0f;
+const unsigned long kAsRefreshMs = 1000;
+void* g_asHandler = 0; void* g_asWin = 0;   /* the animal buying window already read (0 = none open) */
+unsigned long g_asReadAt = 0;               /* its last read (GetTickCount) */
+long long g_asWindows = 0, g_asLogged = 0, g_asLines = 0, g_asUnread = 0;
+int g_asCapSaid = 0;
+/* what the last read found, for the windows (MAIN THREAD: the safe point writes it, the UI tick reads it) */
+struct AsSnap
+{
+    void* handler;                              /* the buying window's handler these facts are of (0 none) */
+    int read;                                   /* 1 the trader and the rows read */
+    std::vector<animalsale::Animal> animals;    /* this game's own animals within animalsale::kNearUnits, in the offers' order */
+    std::vector<animalsale::Offer> offers;
+    std::vector<unsigned int> uids;
+    std::string line;                           /* animalsale::OfferLine: the chat fallback */
+    float nearestPerson;                        /* the nearest of this player's people to the trader */
+    int personHave;
+    AsSnap() : handler(0), read(0), nearestPerson(0.0f), personHave(0) {}
+};
+AsSnap g_asSnap;
+bool g_aswDead = false;                     /* the windows faulted: off for the process, the chat line instead (THE ANIMAL SALE WINDOWS) */
+/* the current trading window, its handler and the handler's vtable entry 0. 1 read, 0 none, -1 faulted. No C++ object. */
+int AsWindowPod(void** win, void** handler, void** vt0)
+{
+    *win = 0; *handler = 0; *vt0 = 0;
+    if (kBuyWinRva == 0) return 0;
+    __try
+    {
+        void* const w = *(void* const*)(Base() + (uintptr_t)kBuyWinRva);
+        if (!Plaus(w)) return 0;
+        void* const h = *(void* const*)((const char*)w + 0xD0);
+        if (!Plaus(h)) return 0;
+        void* const* const vt = *(void* const* const*)h;
+        if (!Plaus(vt)) return 0;
+        *win = w; *handler = h; *vt0 = vt[0];
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* every row (ticked or not) and its price. 1 read, -1 faulted; *total the window's own count. */
+int AsRowsPod(void* handler, void** rows, int* prices, int cap, int* n, long long* total)
+{
+    *n = 0; *total = 0;
+    __try
+    {
+        const char* const h = (const char*)handler;
+        char* const base = *(char* const*)(h + 0x20);
+        const unsigned long long cnt = *(const unsigned long long*)(h + 0x28);
+        if (cnt > 4096ull) return -1;
+        *total = (long long)cnt;
+        for (unsigned long long i = 0; base != 0 && i < cnt && *n < cap; ++i)
+        {
+            char* const r = base + i * 0x68;
+            rows[*n] = r; prices[*n] = *(const int*)(r + 0x20); ++*n;
+        }
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* the squad role (P323's read: Character +0x650 AI, +0x20 orders, +0x25C), -1 unread. No C++ object. */
+int AsRolePod(::Character* c)
+{
+    __try
+    {
+        void* const ai = *(void* const*)((const char*)c + 0x650);
+        if (!Plaus(ai)) return -1;
+        const char* const orders = *(const char* const*)((const char*)ai + 0x20);
+        if (!Plaus(orders)) return -1;
+        return *(const int*)(orders + 0x25C);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
+}
+/* the trader squad's Platoon: its template (+0x108), refresh deadline (+0x1F8, a double) and rebuild mark (+0x118). 1 read, 0 fault. */
+int AsPlatoonPod(void* platoon, ::GameData** tpl, double* deadline, int* mark)
+{
+    *tpl = 0; *deadline = 0.0; *mark = -1;
+    __try
+    {
+        const char* const p = (const char*)platoon;
+        void* const gd = *(void* const*)(p + 0x108);
+        *tpl = Plaus(gd) ? (::GameData*)gd : 0;
+        *deadline = *(const double*)(p + 0x1F8);
+        *mark = *(const int*)(p + 0x118);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *tpl = 0; return 0; }
+}
+/* a game data record that reads as one (store.cpp's test). No C++ object. */
+int AsGdOkPod(const ::GameData* gd)
+{
+    __try { return (Plaus(gd) && Plaus(*(void* const*)gd) && gd->referenceLists.size() < 100000) ? 1 : 0; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* printable ASCII for the log, at most 48 bytes */
+std::string AsLog(const std::string& s)
+{
+    std::string o;
+    for (size_t i = 0; i < s.size() && o.size() < 48; ++i) { const unsigned char c = (unsigned char)s[i]; o += (c >= 0x20 && c <= 0x7E && c != '\'') ? (char)c : '?'; }
+    return o;
+}
+std::string AsRaceSid(::Character* c)
+{
+    char b[96]; b[0] = 0;
+    return (Plaus(c) && KapiRaceSidOf(c, b, (int)sizeof(b)) == 1) ? std::string(b) : std::string();
+}
+/* the six stats the offer reads (strength 0, dexterity 2, toughness 4, athletics 5, attack 39, defence 40): 1 read */
+int AsSix(::Character* c, float* six)
+{
+    static const int kIdx[6] = { 0, 2, 4, 5, 39, 40 };
+    unsigned int raw[44];
+    for (int i = 0; i < 6; ++i) six[i] = 0.0f;
+    if (!Plaus(c) || !StatsReadOwned(c, raw)) return 0;
+    for (int i = 0; i < 6; ++i) std::memcpy(&six[i], &raw[kIdx[i]], 4);
+    return 1;
+}
+/* the character's inventory (resurrect.cpp InventoryPod), 0 unread. No C++ object. */
+::Inventory* AsInvPod(::Character* c)
+{
+    __try { return c->inventory; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+/* the template's "animals" / "animals2" entries: each one's race (the referenced record's "race" list, first entry) and maximum.
+   1 read (caps may be empty), 0 no template. *words: the log's view of every entry. */
+int AsTemplateCaps(::GameData* tpl, std::vector<animalsale::Cap>* caps, std::string* words)
+{
+    caps->clear(); words->clear();
+    if (tpl == 0 || !AsGdOkPod(tpl)) return 0;
+    typedef GameHashMap<std::string, Ogre::vector<GameDataReference>::type>::type M;
+    static const char* const kLists[2] = { "animals", "animals2" };
+    for (int k = 0; k < 2; ++k)
+    {
+        M::const_iterator it = tpl->referenceLists.find(kLists[k]);
+        if (it == tpl->referenceLists.end() || it->second.size() > 256) continue;
+        for (size_t i = 0; i < it->second.size(); ++i)
+        {
+            const GameDataReference& r = it->second[i];
+            std::string race, name;
+            ::GameData* const a = r.ptr;
+            if (a != 0 && AsGdOkPod(a))
+            {
+                name = a->name;
+                M::const_iterator rl = a->referenceLists.find("race");
+                if (rl != a->referenceLists.end() && !rl->second.empty() && rl->second.size() < 64) race = rl->second[0].sid;
+            }
+            const int mx = animalsale::CapFromValues(r.values.value[0], r.values.value[1]);
+            if (!race.empty()) caps->push_back(animalsale::Cap(race, mx));
+            *words += (words->empty() ? "" : " ") + std::string(kLists[k]) + ":" + AsLog(r.sid) + "('" + AsLog(name) + "' race=" + (race.empty() ? std::string("?") : AsLog(race))
+                      + " v=" + N(r.values.value[0]) + "/" + N(r.values.value[1]) + "/" + N(r.values.value[2]) + ")";
+        }
+    }
+    return 1;
+}
+/* measure 1: the window's first read - counted, and logged as the [ANIMALSALE] measure (kAsLogWindowsMax windows a run); measure 0:
+   its later reads while it stays open, for the windows only - no line, no count */
+void AsReadWindow(void* win, void* handler, int measure)
+{
+    (void)win;
+    if (measure) ++g_asWindows;
+    const int logIt = (measure && g_asLogged < kAsLogWindowsMax) ? 1 : 0;
+    if (logIt) ++g_asLogged;
+    else if (measure && !g_asCapSaid) { g_asCapSaid = 1; DebugLog("[ANIMALSALE] " + N(kAsLogWindowsMax) + " windows logged this run: the next ones are counted only (the window still shows)"); }
+    const std::string head = "[ANIMALSALE] window #" + N(g_asWindows) + " ";
+    int tOk = 0;
+    ::Character* const trader = (::Character*)BuyReadPtrPod((const char*)handler + 0x8, &tOk);
+    void* rowsP[kAsRowsCap]; int prices[kAsRowsCap]; int n = 0; long long total = 0;
+    if (!tOk || !Plaus(trader) || AsRowsPod(handler, rowsP, prices, kAsRowsCap, &n, &total) != 1)
+    {
+        if (measure) ++g_asUnread;
+        g_asSnap = AsSnap(); g_asSnap.handler = handler;   /* read 0: no window */
+        if (logIt) DebugLog(head + "UNREAD: the trader (handler +0x8) or the rows did not read - no offer, nothing shown");
+        return;
+    }
+    ::Faction* const tFac = FactionOfPod(trader);
+    const unsigned int traderUid = FindSpawnedUid(trader);
+    void* own = 0; int pot = -1;
+    if (KeeperPot((void*)trader, &own, &pot) != 1) pot = -1;
+    SquadView sv;
+    const int sq = ReadSquadOf(trader, &sv);
+    ::GameData* tpl = 0; double deadline = 0.0; int mark = -1;
+    const int plRead = (sq == 1 && Plaus(sv.platoon)) ? AsPlatoonPod(sv.platoon, &tpl, &deadline, &mark) : 0;
+    std::vector<animalsale::Cap> caps; std::string capWords;
+    const int capsRead = AsTemplateCaps(tpl, &caps, &capWords);
+    /* the rows */
+    std::vector<animalsale::Row> rows;
+    std::vector< ::Character*> rowChars;
+    int inSquad = 0;
+    std::string rowLines;
+    for (int i = 0; i < n; ++i)
+    {
+        int ok = 0;
+        ::Character* const c = BuyRowCharPod(rowsP[i], &ok);
+        const int have = (ok && Plaus(c)) ? 1 : 0;
+        animalsale::Row r;
+        r.price = prices[i];
+        float age = 0.0f; float six[6];
+        const int isAnimal = (have && ReadAnimalAge01(c, &age)) ? 1 : 0;
+        r.age = age;
+        r.statsHave = have ? AsSix(c, six) : 0;
+        if (!r.statsHave) for (int k = 0; k < 6; ++k) six[k] = 0.0f;
+        r.statsMean = r.statsHave ? animalsale::StatsMean6(six) : 0.0f;
+        r.species = have ? AsRaceSid(c) : std::string();
+        int member = 0;
+        for (int k = 0; sq == 1 && have && k < sv.stored; ++k) if (sv.members[k] == c) { member = 1; break; }
+        inSquad += member;
+        rows.push_back(r);
+        rowChars.push_back(have ? c : (::Character*)0);
+        if (logIt)
+        {
+            char b[320];
+            _snprintf(b, 319, "row %d uid=%u animal=%d age=%.3f (%s) stats=%.1f/%.1f/%.1f/%.1f/%.1f/%.1f mean=%.2f have=%d price=%d inTraderSquad=%d role=%d sameFaction=%d",
+                      i, have ? FindSpawnedUid(c) : 0u, isAnimal, age, animalsale::AgeLogWord(animalsale::AgeClass(age)),
+                      six[0], six[1], six[2], six[3], six[4], six[5], r.statsMean, r.statsHave, r.price, member,
+                      have ? AsRolePod(c) : -1, (have && Plaus(tFac) && FactionOfPod(c) == tFac) ? 1 : 0);
+            b[319] = 0;
+            rowLines += head + b + " race='" + AsLog(have ? GroundRaceName(c) : std::string("?")) + "' sid=" + AsLog(r.species) + "\n";
+        }
+    }
+    /* B0: the trader squad's animals the window does not list (uid, race, role, age in hundredths) */
+    int sqAnimals = 0, sqNotListed = 0;
+    std::string notListed;
+    for (int k = 0; sq == 1 && k < sv.stored; ++k)
+    {
+        ::Character* const m = sv.members[k];
+        float a = 0.0f;
+        if (!Plaus(m) || !ReadAnimalAge01(m, &a)) continue;
+        ++sqAnimals;
+        int listed = 0;
+        for (size_t i = 0; i < rowChars.size(); ++i) if (rowChars[i] == m) { listed = 1; break; }
+        if (listed) continue;
+        ++sqNotListed;
+        if (notListed.size() < 600) notListed += (notListed.empty() ? "" : ",") + N(FindSpawnedUid(m)) + ":" + AsLog(GroundRaceName(m)) + ":role" + N(AsRolePod(m)) + ":age" + N((long long)(a * 100.0f));
+    }
+    /* this game's own animals near the trader */
+    Ogre::Vector3 tp;
+    const int tpOk = SafeReadPosition(trader, &tp) ? 1 : 0;
+    std::vector<animalsale::Animal> animals;
+    std::vector<unsigned int> animalUids;
+    std::vector<float> animalDist;
+    std::string farWords;
+    int ownSeen = 0;
+    float nearestPerson = 0.0f; int personHave = 0;
+    const int cap = MirrorCapacity();
+    for (int i = 0; tpOk && i < cap; ++i)
+    {
+        unsigned int u = 0; ::Character* c = 0;
+        if (!MirrorSlot(i, &u, &c) || u == 0 || !net::IsUidMine(u) || !Plaus(c)) continue;
+        if (!IsPlayerFaction(FactionOfPod(c)) || !PersonUp(c)) continue;
+        float age = 0.0f;
+        if (!ReadAnimalAge01(c, &age))
+        {   /* one of this player's people: how near the trader (the windows close when none is near, animalsale::KeepNear) */
+            Ogre::Vector3 pq;
+            if (SafeReadPosition(c, &pq))
+            {
+                const float px = pq.x - tp.x, pz = pq.z - tp.z, pd = sqrtf(px * px + pz * pz);
+                if (!personHave || pd < nearestPerson) nearestPerson = pd;
+                personHave = 1;
+            }
+            continue;
+        }
+        Ogre::Vector3 q;
+        if (!SafeReadPosition(c, &q)) continue;
+        const float dx = q.x - tp.x, dz = q.z - tp.z, d = sqrtf(dx * dx + dz * dz);
+        if (d > kAsOwnLogUnits) continue;
+        ++ownSeen;
+        if (d > animalsale::kNearUnits)
+        {
+            if (farWords.size() < 400) farWords += (farWords.empty() ? "" : ",") + N(u) + ":" + AsLog(GroundRaceName(c)) + ":" + N((long long)d) + "u";
+            continue;
+        }
+        if ((int)animals.size() >= kAsOwnCap) continue;
+        animalsale::Animal a;
+        float six[6];
+        a.species = AsRaceSid(c);
+        a.shown = animalsale::SpeciesShown(GroundRaceName(c));
+        a.age = age;
+        a.statsHave = AsSix(c, six);
+        a.statsMean = a.statsHave ? animalsale::StatsMean6(six) : 0.0f;
+        if (a.statsHave) { a.strength = six[0]; a.toughness = six[2]; }   /* strength [0], toughness [4] */
+        std::string nm;
+        if (NameOf(c, &nm)) a.name = nm;
+        ::Inventory* const inv = AsInvPod(c);
+        const long long bag = inv != 0 ? ItInvItemCount(inv) : -1;
+        a.bagItems = bag < 0 ? -1 : (bag > 100000 ? 100000 : (int)bag);
+        animals.push_back(a); animalUids.push_back(u); animalDist.push_back(d);
+    }
+    const std::vector<animalsale::Offer> offers = animalsale::Offers(rows, caps, animals);
+    const std::string line = animalsale::OfferLine(animals, offers);
+    g_asSnap.handler = handler; g_asSnap.read = 1; g_asSnap.animals = animals; g_asSnap.offers = offers; g_asSnap.uids = animalUids;
+    g_asSnap.line = line; g_asSnap.nearestPerson = nearestPerson; g_asSnap.personHave = personHave;
+    if (measure && g_aswDead && !line.empty())
+    {   /* the windows are off for this run (a fault): the offers go to the chat line instead */
+        ChatNoticeLine(-1, std::string(), line); ++g_asLines;
+        DebugLog("[ANIMALSALEWIN] the windows are off for this run (a fault) - the offer is shown as a grey chat line instead");
+    }
+    if (!logIt) return;
+    {
+        char b[360];
+        _snprintf(b, 359, "trader uid=%u pot=%d squad=%d members=%d animalsInSquad=%d rows=%d (window count %lld) rowsInTraderSquad=%d rowsNotInSquad=%d squadAnimalsNotListed=%d refreshDeadline=%.1f rebuildMark=%d platoonRead=%d lines=%lld unread=%lld",
+                  traderUid, pot, sq, sq == 1 ? sv.count : -1, sqAnimals, n, total, inSquad, n - inSquad, sqNotListed, deadline, mark, plRead, g_asLines, g_asUnread);
+        b[359] = 0;
+        DebugLog(head + b + " faction='" + FacLog(tFac) + "' template='" + (capsRead && tpl != 0 ? AsLog(tpl->name) : std::string("?")) + "' caps=[" + capWords + "]");
+    }
+    for (size_t at = 0; at < rowLines.size(); )
+    {
+        const size_t e = rowLines.find('\n', at);
+        DebugLog(rowLines.substr(at, e == std::string::npos ? std::string::npos : e - at));
+        if (e == std::string::npos) break;
+        at = e + 1;
+    }
+    if (!notListed.empty()) DebugLog(head + "squad animals NOT listed (uid:race:role:age%)=[" + notListed + "]");
+    for (size_t i = 0; i < animals.size(); ++i)
+    {
+        const animalsale::Base bs = animalsale::BaseOf(rows, animals[i].species);
+        char b[320];
+        _snprintf(b, 319, "mine uid=%u dist=%.0f age=%.3f (%s) mean=%.2f have=%d -> %s offer=%d stock=%d/%d base rows=%d pEsp=%.1f ref=%.2f",
+                  animalUids[i], animalDist[i], animals[i].age, animalsale::AgeLogWord(animalsale::AgeClass(animals[i].age)), animals[i].statsMean, animals[i].statsHave,
+                  animalsale::VerdictLogWord(offers[i].verdict), offers[i].price, offers[i].stockNow, offers[i].stockMax, bs.rows, bs.pEsp, bs.ref);
+        b[319] = 0;
+        DebugLog(head + b + " sid=" + AsLog(animals[i].species));
+    }
+    DebugLog(head + "own animals within " + N((long long)kAsOwnLogUnits) + "u=" + N(ownSeen) + " near (" + N((long long)animalsale::kNearUnits) + "u)=" + N((long long)animals.size())
+             + (farWords.empty() ? std::string() : " farther=[" + farWords + "]") + (tpOk ? std::string() : std::string(" (the trader's position did not read: none listed)"))
+             + (line.empty() ? std::string(" - no offer (no own animal near)") : " - offer (shown in the mod's window): " + line) + " - READ ONLY, nothing sold");
+}
+/* every frame at the safe point: a newly opened animal buying window is read and measured once (AsReadWindow, measure 1), then read
+   again every kAsRefreshMs while it stays open (measure 0: the windows' facts, no line); a closed one is forgotten */
+void AnimalSaleWatch(bool blocked)
+{
+    if (blocked || kBuyAnimalRva == 0 || kBuyWinRva == 0 || kBuyHandCharRva == 0) return;
+    void* win = 0; void* handler = 0; void* vt0 = 0;
+    const int r = AsWindowPod(&win, &handler, &vt0);
+    const int animal = (r == 1 && vt0 == (void*)(Base() + (uintptr_t)kBuyAnimalRva)) ? 1 : 0;
+    if (!animal) { g_asHandler = 0; g_asWin = 0; if (g_asSnap.handler != 0) g_asSnap = AsSnap(); return; }
+    const unsigned long now = ::GetTickCount();
+    if (handler == g_asHandler && win == g_asWin)
+    {
+        if (now - g_asReadAt < kAsRefreshMs) return;
+        g_asReadAt = now;
+        AsReadWindow(win, handler, 0);
+        return;
+    }
+    g_asHandler = handler; g_asWin = win; g_asReadAt = now;
+    AsReadWindow(win, handler, 1);
+}
+
+// ---- THE ANIMAL SALE WINDOWS (2026-12-08, the user's ask: "des fenetres faites pour plutot qu'un vieux texte dans le chat") ----
+// THE SHORT TRIAL: NOTHING IS SOLD. No money, no animal, no item moves; the VENDRE buttons are greyed (animalsale::kSaleLive 0) and
+// carry no handler. Built as the mod's other windows are (cagebutton.cpp Build, fallentab.cpp OpenBox): the game's own skins, made
+// in code - Kenshi_WindowC on the Info layer (Popup when Info is not there), Kenshi_TextboxStandardText / Kenshi_TextboxPaintedText
+// texts, a Kenshi_WordWrapEmpty box, Kenshi_Button2 buttons lit by hand. Not modal: the game's buying window stays usable. Widget
+// names carry no '_' (ui.cpp's rule). MyGUI's destroy notice drops each pointer before its widget is freed (AswUnlinker). THE CLICK
+// HANDLERS DO NO WORK: each raises a flag the tick takes. Every MyGUI call runs behind SEH and a C++ catch; a memory fault turns the
+// windows off for the process, and the offer then goes to the grey chat line (AsReadWindow, logged). One window up at a time:
+//   - "VENTE D'ANIMAUX" (small, top centre): "2 de vos animaux sont pres de ce marchand." and VENDRE UN ANIMAL. Up while the game's
+//     animal buying window is open (AsWindowPod, read every frame) and one of this player's people is near the trader
+//     (animalsale::KeepNear, kKeepUnits).
+//   - "VENDRE UN ANIMAL" (in its place): the head line, the column heads (Nom, Espece, Age, Force, Endurance, Offre), one row per
+//     animal (animalsale::WinRows: the offer in light text, or the reason greyed; a greyed VENDRE), "Et 3 autres animaux.", the line
+//     "La vente arrive bientot : rien n'est vendu pour l'instant." and FERMER (back to the small window).
+// Both go when the buying window closes, the player walks away, a load starts or the world ends (AnimalSaleWinTitleTick). The words
+// come from animalsale.h, without their accents (animalsale::Ascii) when the window's font lacks one (AswFontAccents: the game's
+// font has them only in its French locale - locale/fr_FR/gui/fonts/kenshi_fonts.xml, codes 32-255 and the oe; data/gui/fonts: 32-126).
+const char* const kAswBarName  = "SWAnimalSaleBar";
+const char* const kAswListName = "SWAnimalSaleList";
+const char* const kAswOpenName = "SWAnimalSaleOpen";
+const char* const kAswCloseName = "SWAnimalSaleClose";
+const int kAswBuildTriesMax = 5;           /* builds that fail in a row before the windows are given up for this buying window */
+const long long kAswSayCap = 40;           /* [ANIMALSALEWIN] lines a run */
+MyGUI::Widget* g_aswWin = 0;               /* the window up (the small one or the list), 0 none */
+MyGUI::Button* g_aswOpen = 0;              /* VENDRE UN ANIMAL (the small window) */
+MyGUI::Button* g_aswClose = 0;             /* FERMER (the list) */
+int g_aswState = animalsale::kWinNone;     /* the window wanted */
+int g_aswBuilt = animalsale::kWinNone;     /* the window built */
+std::string g_aswKey;                      /* what the built window shows (rebuilt when it changes) */
+void* g_aswHandler = 0;                    /* the buying window the windows are for */
+int g_aswFails = 0, g_aswGaveUp = 0;
+int g_aswAccents = -1;                     /* the font test's answer, -1 not known yet */
+bool g_aswUnlinkerOn = false;
+volatile LONG g_aswPressOpen = 0, g_aswPressClose = 0;
+long long g_aswSaid = 0, g_aswBars = 0, g_aswLists = 0, g_aswFallbacks = 0, g_aswFaults = 0, g_aswThrows = 0;
+
+void AswSay(const std::string& line)
+{
+    if (g_aswSaid >= kAswSayCap) return;
+    ++g_aswSaid;
+    DebugLog("[ANIMALSALEWIN] " + line + (g_aswSaid == kAswSayCap ? " (the last [ANIMALSALEWIN] line of this run)" : ""));
+}
+MyGUI::Colour AswLit() { return MyGUI::Colour(0.871f, 0.845f, 0.810f, 1.0f); }      /* Kenshi's light caption colour, as the mod's boxes */
+MyGUI::Colour AswGreyed() { return MyGUI::Colour(0.50f, 0.49f, 0.47f, 1.0f); }
+MyGUI::UString AswU(const std::string& s, int accents) { return MyGUI::UString(playerstab::EscapeHash(animalsale::ForFont(s, accents)).c_str()); }
+bool AswInside(MyGUI::Widget* mine, MyGUI::Widget* gone)
+{
+    for (MyGUI::Widget* p = mine; p != 0; p = p->getParent()) if (p == gone) return true;
+    return false;
+}
+void AswForget() { g_aswWin = 0; g_aswOpen = 0; g_aswClose = 0; g_aswBuilt = animalsale::kWinNone; g_aswKey.clear(); }
+class AswUnlinker : public MyGUI::IUnlinkWidget
+{
+public:
+    void _unlinkWidget(MyGUI::Widget* w)
+    {
+        if (w == 0) return;
+        if (g_aswWin != 0 && AswInside(g_aswWin, w)) { AswForget(); return; }
+        if (g_aswOpen != 0 && AswInside(g_aswOpen, w)) g_aswOpen = 0;
+        if (g_aswClose != 0 && AswInside(g_aswClose, w)) g_aswClose = 0;
+    }
+};
+bool AswUnlinkerOn()
+{
+    if (g_aswUnlinkerOn) return true;
+    MyGUI::WidgetManager* wm = MyGUI::WidgetManager::getInstancePtr();
+    if (wm == 0) return false;
+    wm->registerUnlinker(new AswUnlinker());   /* made once, never freed: it outlives every call WidgetManager makes to it */
+    g_aswUnlinkerOn = true;
+    return true;
+}
+void AswDrop()
+{
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    MyGUI::Widget* w = g_aswWin;
+    AswForget();
+    if (gui != 0 && w != 0) gui->destroyWidget(w);
+}
+void AswOnOpen(MyGUI::Widget*) { ::InterlockedExchange(&g_aswPressOpen, 1); }
+void AswOnClose(MyGUI::Widget*) { ::InterlockedExchange(&g_aswPressClose, 1); }
+MyGUI::Widget* AswMk(MyGUI::Widget* parent, const char* type, const char* skin, int l, int t, int w, int h, const char* name)
+{
+    if (parent == 0) return 0;
+    return parent->createWidgetT(std::string(type), std::string(skin), MyGUI::IntCoord(l, t, w > 1 ? w : 1, h > 1 ? h : 1), MyGUI::Align::Default, std::string(name));
+}
+/* a one-line text in the game's skin (0 when it could not be made) */
+MyGUI::TextBox* AswText(MyGUI::Widget* parent, const char* skin, int l, int t, int w, int h, const std::string& s, int accents, MyGUI::Align align, bool lit)
+{
+    MyGUI::Widget* raw = AswMk(parent, "TextBox", skin, l, t, w, h, "");
+    MyGUI::TextBox* tb = raw != 0 ? raw->castType<MyGUI::TextBox>(false) : 0;
+    if (tb == 0) return 0;
+    tb->setTextAlign(align);
+    tb->setTextColour(lit ? AswLit() : AswGreyed());
+    tb->setCaption(AswU(s, accents));
+    return tb;
+}
+/* 1 the text's font has every accent the words use, 0 it lacks one, -1 its font was not found (asked again at the next build) */
+int AswFontAccents(MyGUI::TextBox* t)
+{
+    MyGUI::ResourceManager* rm = MyGUI::ResourceManager::getInstancePtr();
+    if (t == 0 || rm == 0) return -1;
+    const std::string fn = t->getFontName();
+    if (fn.empty() || !rm->isExist(fn)) return -1;
+    MyGUI::IResource* r = rm->getByName(fn, false);
+    MyGUI::IFont* f = r != 0 ? r->castType<MyGUI::IFont>(false) : 0;
+    if (f == 0) return -1;
+    MyGUI::GlyphInfo* const missing = f->getGlyphInfo(0x2603u);   /* a snowman: no game font draws one - what any missing code point answers */
+    int have = 0;
+    for (int i = 0; i < animalsale::kAccentProbeN; ++i)
+    {
+        MyGUI::GlyphInfo* const g = f->getGlyphInfo(animalsale::kAccentProbe[i]);
+        if (g != 0 && g != missing) ++have;
+    }
+    const int a = animalsale::AccentsFromProbe(1, animalsale::kAccentProbeN, have);
+    AswSay("font '" + AsLog(fn) + "' has " + N(have) + " of " + N(animalsale::kAccentProbeN) + " accents - the words are shown " + (a ? "with" : "WITHOUT") + " accents");
+    return a;
+}
+/* a Kenshi_WindowC titled `title`, w wide, its CLIENT clientH high, at (x, y); 0 when it could not be made */
+MyGUI::Window* AswMakeWindow(MyGUI::Gui* gui, const char* name, const std::string& title, int x, int y, int w, int clientH)
+{
+    MyGUI::Widget* raw = 0;
+    static const char* const kLayers[2] = { "Info", "Popup" };
+    const int h0 = clientH + 60;
+    for (int k = 0; k < 2 && raw == 0; ++k)
+    {
+        raw = gui->createWidgetT(std::string("Window"), std::string("Kenshi_WindowC"), MyGUI::IntCoord(x, y, w, h0), MyGUI::Align::Default, std::string(kLayers[k]), std::string(name));
+        if (raw != 0 && raw->getLayer() == 0) { gui->destroyWidget(raw); raw = 0; }
+    }
+    MyGUI::Window* win = raw != 0 ? raw->castType<MyGUI::Window>(false) : 0;
+    MyGUI::Widget* cl = win != 0 ? win->getClientWidget() : 0;
+    if (cl == 0) { if (raw != 0) gui->destroyWidget(raw); return 0; }
+    win->setMovable(false);
+    win->setCaption(MyGUI::UString(title.c_str()));
+    const int frame = h0 - cl->getHeight();   /* the title bar and the edges: the window is made as high as its client needs */
+    if (frame >= 0 && frame < 400) win->setCoord(MyGUI::IntCoord(x, y, w, clientH + frame));
+    return win;
+}
+void AswViewSize(int* vw, int* vh)
+{
+    *vw = 1280; *vh = 720;
+    MyGUI::RenderManager* rm = MyGUI::RenderManager::getInstancePtr();
+    if (rm != 0) { const MyGUI::IntSize& s = rm->getViewSize(); if (s.width > 0 && s.height > 0) { *vw = s.width; *vh = s.height; } }
+}
+const int kAswPad = 10, kAswLineH = 26, kAswRowH = 30, kAswBtnH = 30;
+/* the small window: the line and VENDRE UN ANIMAL */
+bool AswBuildBar(int nearCount)
+{
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (gui == 0) return false;
+    int vw = 0, vh = 0;
+    AswViewSize(&vw, &vh);
+    int w = 440;
+    if (w > vw - 16) w = vw - 16;
+    const int clientH = kAswPad + kAswLineH + kAswPad + kAswBtnH + kAswPad;
+    MyGUI::Window* win = AswMakeWindow(gui, kAswBarName, animalsale::BarTitle(), (vw - w) / 2, vh / 40, w, clientH);
+    if (win == 0) return false;
+    MyGUI::Widget* cl = win->getClientWidget();
+    const int W = cl->getWidth();
+    MyGUI::TextBox* line = AswText(cl, "Kenshi_TextboxStandardText", kAswPad, kAswPad, W - 2 * kAswPad, kAswLineH, std::string(), 1, MyGUI::Align::Center, true);
+    if (line == 0) { gui->destroyWidget(win); return false; }
+    if (g_aswAccents < 0) g_aswAccents = AswFontAccents(line);
+    const int accents = g_aswAccents > 0 ? 1 : 0;
+    line->setCaption(AswU(animalsale::BarLine(nearCount), accents));
+    int btnW = 220;
+    if (btnW > W - 2 * kAswPad) btnW = W - 2 * kAswPad;
+    MyGUI::Widget* bw = AswMk(cl, "Button", "Kenshi_Button2", (W - btnW) / 2, kAswPad + kAswLineH + kAswPad, btnW, kAswBtnH, kAswOpenName);
+    MyGUI::Button* b = bw != 0 ? bw->castType<MyGUI::Button>(false) : 0;
+    if (b == 0) { gui->destroyWidget(win); return false; }
+    b->setCaption(AswU(animalsale::OpenCaption(), accents)); b->setTextColour(AswLit());
+    b->eventMouseButtonClick += MyGUI::newDelegate(AswOnOpen);
+    /* EXISTS MUST IMPLY WIRED (ui.cpp): the pointers are kept only once every delegate is attached */
+    g_aswWin = win; g_aswOpen = b; g_aswClose = 0;
+    return true;
+}
+/* the list: head line, column heads, one row per animal (a greyed VENDRE each), "Et n autres animaux.", the trial's line, FERMER */
+bool AswBuildList(const std::vector<animalsale::WinRow>& rows, int more)
+{
+    MyGUI::Gui* gui = MyGUI::Gui::getInstancePtr();
+    if (gui == 0) return false;
+    int vw = 0, vh = 0;
+    AswViewSize(&vw, &vh);
+    int w = 800;
+    if (w > vw - 16) w = vw - 16;
+    const int bodyH = rows.empty() ? 2 * kAswLineH : (int)rows.size() * kAswRowH;
+    const int clientH = kAswPad + kAswLineH + 4 + kAswLineH + bodyH + (more > 0 ? kAswLineH : 0) + 6 + kAswLineH + kAswPad + kAswBtnH + kAswPad;
+    MyGUI::Window* win = AswMakeWindow(gui, kAswListName, animalsale::ListTitle(), (vw - w) / 2, vh / 40, w, clientH);
+    if (win == 0) return false;
+    MyGUI::Widget* cl = win->getClientWidget();
+    const int W = cl->getWidth(), inner = W - 2 * kAswPad;
+    int y = kAswPad;
+    MyGUI::TextBox* head = AswText(cl, "Kenshi_TextboxStandardText", kAswPad, y, inner, kAswLineH, std::string(), 1, MyGUI::Align::Left | MyGUI::Align::VCenter, true);
+    if (head == 0) { gui->destroyWidget(win); return false; }
+    if (g_aswAccents < 0) g_aswAccents = AswFontAccents(head);
+    const int accents = g_aswAccents > 0 ? 1 : 0;
+    head->setCaption(AswU(animalsale::HeadLine(), accents));
+    y += kAswLineH + 4;
+    /* the columns, in hundredths of the inner width: name, species, age, strength, toughness, offer, VENDRE */
+    static const int kPct[7] = { 20, 13, 10, 9, 12, 24, 12 };
+    int colX[8];
+    colX[0] = kAswPad;
+    for (int i = 0; i < 7; ++i) colX[i + 1] = colX[i] + inner * kPct[i] / 100;
+    colX[7] = kAswPad + inner;
+    for (int i = 0; i < animalsale::kCols; ++i)
+        AswText(cl, "Kenshi_TextboxPaintedText", colX[i], y, colX[i + 1] - colX[i] - 4, kAswLineH, animalsale::ColHead(i), accents, MyGUI::Align::Left | MyGUI::Align::VCenter, true);
+    y += kAswLineH;
+    if (rows.empty())
+    {
+        MyGUI::Widget* ew = AswMk(cl, "EditBox", "Kenshi_WordWrapEmpty", kAswPad, y, inner, 2 * kAswLineH, "");
+        MyGUI::EditBox* e = ew != 0 ? ew->castType<MyGUI::EditBox>(false) : 0;
+        if (e != 0)
+        {
+            e->setEditStatic(true); e->setEditReadOnly(true); e->setEditMultiLine(true); e->setEditWordWrap(true);
+            e->setTextAlign(MyGUI::Align::Left | MyGUI::Align::Top);
+            e->setTextColour(AswLit());
+            e->setCaption(AswU(animalsale::EmptyLine(), accents));
+        }
+        y += 2 * kAswLineH;
+    }
+    for (size_t r = 0; r < rows.size(); ++r)
+    {
+        const animalsale::WinRow& row = rows[r];
+        const std::string cells[6] = { row.name, row.species, row.age, row.strength, row.toughness, row.offer };
+        for (int i = 0; i < 6; ++i)
+            AswText(cl, "Kenshi_TextboxStandardText", colX[i], y, colX[i + 1] - colX[i] - 4, kAswRowH, cells[i], accents, MyGUI::Align::Left | MyGUI::Align::VCenter,
+                    i != 5 || row.priced != 0);   /* a reason is greyed, a price is lit */
+        MyGUI::Widget* sw = AswMk(cl, "Button", "Kenshi_Button2", colX[6], y + 2, colX[7] - colX[6], kAswRowH - 4, "");
+        MyGUI::Button* sb = sw != 0 ? sw->castType<MyGUI::Button>(false) : 0;
+        if (sb != 0)
+        {   /* THE TRIAL: no handler, greyed (animalsale::SellEnabled is 0 while kSaleLive is 0) - nothing is ever sold from here */
+            sb->setCaption(AswU(animalsale::SellCaption(), accents));
+            sb->setEnabled(row.sellEnabled != 0);
+            sb->setTextColour(row.sellEnabled != 0 ? AswLit() : AswGreyed());
+        }
+        y += kAswRowH;
+    }
+    if (more > 0) { AswText(cl, "Kenshi_TextboxStandardText", kAswPad, y, inner, kAswLineH, animalsale::MoreLine(more), accents, MyGUI::Align::Left | MyGUI::Align::VCenter, true); y += kAswLineH; }
+    y += 6;
+    AswText(cl, "Kenshi_TextboxStandardText", kAswPad, y, inner, kAswLineH, animalsale::NoteLine(), accents, MyGUI::Align::Left | MyGUI::Align::VCenter, false);
+    y += kAswLineH + kAswPad;
+    int btnW = 160;
+    if (btnW > inner) btnW = inner;
+    MyGUI::Widget* cw = AswMk(cl, "Button", "Kenshi_Button2", W - kAswPad - btnW, y, btnW, kAswBtnH, kAswCloseName);
+    MyGUI::Button* c = cw != 0 ? cw->castType<MyGUI::Button>(false) : 0;
+    if (c == 0) { gui->destroyWidget(win); return false; }
+    c->setCaption(AswU(animalsale::CloseCaption(), accents)); c->setTextColour(AswLit());
+    c->eventMouseButtonClick += MyGUI::newDelegate(AswOnClose);
+    g_aswWin = win; g_aswOpen = 0; g_aswClose = c;
+    return true;
+}
+/* the windows could not be made for this buying window: the offer goes to the grey chat line once (logged) */
+void AswFallback(const char* why)
+{
+    g_aswGaveUp = 1;
+    ++g_aswFallbacks;
+    if (!g_asSnap.line.empty()) { ChatNoticeLine(-1, std::string(), g_asSnap.line); ++g_asLines; }
+    AswSay(std::string("the window could NOT be made (") + why + ") - " + (g_asSnap.line.empty() ? std::string("no offer to say") : std::string("the offer is shown as a grey chat line instead")));
+}
+/* MAIN THREAD, the UI tick (coop.cpp, after the engine's loop) */
+void AswTickBody()
+{
+    void* win = 0; void* handler = 0; void* vt0 = 0;
+    int buyOpen = 0;
+    if (kBuyAnimalRva != 0 && kBuyWinRva != 0 && AsWindowPod(&win, &handler, &vt0) == 1 && vt0 == (void*)(Base() + (uintptr_t)kBuyAnimalRva)
+        && g_asSnap.read != 0 && handler == g_asSnap.handler)
+        buyOpen = 1;
+    if (!coop::GameplayRunning() || EngineWritesBlocked()) buyOpen = 0;
+    if (!buyOpen) handler = 0;
+    if (handler != g_aswHandler)
+    {   /* another buying window (or none): its windows start again from the small one */
+        g_aswHandler = handler; g_aswFails = 0; g_aswGaveUp = 0;
+        ::InterlockedExchange(&g_aswPressOpen, 0); ::InterlockedExchange(&g_aswPressClose, 0);
+    }
+    const int isNear = animalsale::KeepNear(g_asSnap.nearestPerson, g_asSnap.personHave);
+    const int pOpen = ::InterlockedExchange(&g_aswPressOpen, 0) != 0 ? 1 : 0;
+    const int pClose = ::InterlockedExchange(&g_aswPressClose, 0) != 0 ? 1 : 0;
+    const int next = g_aswGaveUp ? animalsale::kWinNone : animalsale::WinNext(g_aswState, buyOpen, isNear, pOpen, pClose);
+    if (next != g_aswState)
+    {
+        const char* why = next == animalsale::kWinBar ? (g_aswState == animalsale::kWinList ? "FERMER" : "the animal buying window opened")
+                        : next == animalsale::kWinList ? "VENDRE UN ANIMAL"
+                        : !buyOpen ? "the animal buying window closed (or a load)" : g_aswGaveUp ? "given up" : "the player walked away from the trader";
+        AswSay(std::string(next == animalsale::kWinNone ? "windows down" : next == animalsale::kWinBar ? "small window" : "list window") + ": " + why
+               + " (own animals near=" + N((long long)g_asSnap.animals.size()) + " nearest person=" + (g_asSnap.personHave ? N((long long)g_asSnap.nearestPerson) + "u" : std::string("none read")) + ")");
+        g_aswState = next;
+    }
+    if (g_aswState == animalsale::kWinNone)
+    {
+        if (g_aswWin != 0) AswDrop();
+        return;
+    }
+    if (!AswUnlinkerOn()) return;
+    std::vector<animalsale::WinRow> rows;
+    int more = 0;
+    std::string key;
+    if (g_aswState == animalsale::kWinList)
+    {
+        rows = animalsale::WinRows(g_asSnap.animals, g_asSnap.offers);
+        more = animalsale::WinMore(g_asSnap.animals, g_asSnap.offers);
+        key = "L" + animalsale::WinKey(rows, more);
+    }
+    else key = "B" + N((long long)g_asSnap.animals.size());
+    if (g_aswWin != 0 && g_aswBuilt == g_aswState && key == g_aswKey) return;
+    const int wasList = (g_aswWin != 0 && g_aswBuilt == animalsale::kWinList) ? 1 : 0;
+    if (g_aswWin != 0) AswDrop();
+    const bool ok = g_aswState == animalsale::kWinList ? AswBuildList(rows, more) : AswBuildBar((int)g_asSnap.animals.size());
+    if (!ok)
+    {
+        if (++g_aswFails >= kAswBuildTriesMax) { AswFallback("failed 5 times in a row"); g_aswState = animalsale::kWinNone; }
+        return;
+    }
+    g_aswFails = 0; g_aswBuilt = g_aswState; g_aswKey = key;
+    if (g_aswState == animalsale::kWinBar) { ++g_aswBars; return; }
+    ++g_aswLists;
+    if (wasList) return;   /* the same list with new facts: said once when it opened */
+    for (size_t i = 0; i < g_asSnap.animals.size() && i < g_asSnap.offers.size() && i < (size_t)animalsale::kWinRowsMax; ++i)
+    {
+        const animalsale::Animal& a = g_asSnap.animals[i];
+        AswSay("row " + N((long long)i) + " uid=" + N(i < g_asSnap.uids.size() ? g_asSnap.uids[i] : 0u) + " name='" + AsLog(a.name) + "' sid=" + AsLog(a.species)
+               + " age=" + animalsale::AgeLogWord(animalsale::AgeClass(a.age)) + " str=" + N((long long)a.strength) + " tough=" + N((long long)a.toughness)
+               + " bag=" + N(a.bagItems) + " -> " + animalsale::VerdictLogWord(g_asSnap.offers[i].verdict) + " offer=" + N(g_asSnap.offers[i].price) + " (VENDRE greyed: nothing sold)");
+    }
+}
+void AswTickCatching() { try { AswTickBody(); } catch (...) { ++g_aswThrows; try { AswDrop(); } catch (...) {} g_aswState = animalsale::kWinNone; } }
+void AswTickSeh()
+{
+    __try { AswTickCatching(); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { ++g_aswFaults; g_aswDead = true; AswForget(); g_aswState = animalsale::kWinNone; ErrorLog("[ANIMALSALEWIN] a memory fault in the animal sale window's frame work - the windows are off for the rest of this run (the offer goes to the chat line)"); }
+}
+void AswTitleCatching() { try { g_aswState = animalsale::kWinNone; g_aswHandler = 0; AswDrop(); } catch (...) { ++g_aswThrows; } }
+void AswTitleSeh() { __try { AswTitleCatching(); } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_aswFaults; g_aswDead = true; AswForget(); } }
 
 // Hirer, design step 5: take over and hire.
 void TakeAndHire(const coophire::HireMsg& m, unsigned int peer)   // peer: the game whose OK this is - every DONE goes back to it
@@ -2467,6 +3178,20 @@ char detour_recruit(void* pi, ::Character* c, bool edit)
 
 } // namespace
 
+/* the animal sale windows (THE ANIMAL SALE WINDOWS, above): MAIN THREAD, coop.cpp's UI tick after the engine's loop / the title */
+void AnimalSaleWinTick()
+{
+    if (g_aswDead) return;
+    if (g_aswWin == 0 && g_aswState == animalsale::kWinNone && g_asSnap.handler == 0) return;   /* no buying window, nothing up: no work */
+    AswTickSeh();
+}
+void AnimalSaleWinTitleTick()
+{
+    if (g_asSnap.handler != 0 || g_asHandler != 0) { g_asSnap = AsSnap(); g_asHandler = 0; g_asWin = 0; }
+    if (g_aswWin == 0 && g_aswState == animalsale::kWinNone) return;
+    AswTitleSeh();
+}
+
 int HireDoActionsHookState() { return g_doActionsHook; }   /* P26s1 fold 1 M3 (declared in speech.h, namespace coop) */
 /* T-478 step 6 (declared in speech.h): 1 = both buying confirms are hooked and the trading window and a row's character read; else
    the hook's state (-1 / -2), -3 a needed row is missing, -4 the trading window global does not read. */
@@ -2858,6 +3583,7 @@ void HireSafePointDrain()
         JoinAskDrain(blocked);                      /* T-980: the prisoner's owner's asks - the hire asked, or the refusal sent back */
         GiveDrain(blocked, ::GetTickCount());       /* T-1135: giving characters - the armed offer, the messages, the 60 s limits */
         BuyDrain(blocked);                          /* T-478 step 6: the buying confirm's asks - run once every owner said yes, else refused */
+        AnimalSaleWatch(blocked);                   /* animal sale trial (2026-12-08): the windows' facts and the [ANIMALSALE] measure - reads only */
         coop::PeaceTalkDrain();                     /* T-1194 (T2029): the dropped talk attacks' log lines (log only) */
     }
     if ((g_testArmed == 0 && g_inbound.empty() && g_engQN == 0) || EngineWritesBlocked()) return;   // held while loading: runs every frame
