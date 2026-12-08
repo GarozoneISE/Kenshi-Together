@@ -56028,6 +56028,11 @@ const TestRow kTests[] =
     , { "worktrace_keysector", t_worktrace_keysector }   /* WORKTRACE: the zone of a building's position key */
     , { "worktrace_recent", t_worktrace_recent }   /* WORKTRACE: the mod's events of the last 0.4 s, for this character or anyone */
     , { "worktrace_wiring", t_worktrace_wiring }   /* WORKTRACE: on the pump, reads only, through the gates; the mod's events noted */
+    , { "g27_refuse_why", t_g27_refuse_why }   /* G27: the box writer's refusal reason - watch mapping, names, the confirm's price field */
+    , { "g27_loop", t_g27_loop }   /* G27: K refusals in the window pause gives with no click into that box; a yes clears; a click never paused */
+    , { "g27_recent_goal", t_g27_recent_goal }   /* G27: a plan with no goal within 3 s of a storing / work goal is judged by that goal */
+    , { "g27_replay", t_g27_replay }   /* G27: the campfire minute replayed - about 1000 asks before, 6 now, no unit made or lost */
+    , { "g27_wiring", t_g27_wiring }   /* G27: ItSendConfirmW on every answer, the loop in ApplyItemConfirm, the verdicts in ItCrossTransfer, the wire */
 };
 
 }   /* namespace suite */

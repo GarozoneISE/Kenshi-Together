@@ -254,8 +254,11 @@ struct ItemConfirmMsg
     // P105 build 2 (protocol 126): a LAND's answer says where the writer actually put the item - an 'LND1' trailer (ok byte 2).
     // landHas 0 = none; landWhere coophold::kWhere* (0 exactly as asked), landX / landY the square in the asked section.
     int landHas, landWhere, landX, landY;
+    // G27 (src/common/givecount.h kRw*): ok 0 with trade 0 only - WHY the writer refused a character / box request. It rides the price
+    // field, which such a refusal always sent as 0 and no asker reads (givecount::WirePrice / WireWhy) - no protocol change; 0 = none given.
+    int refuseWhy;
     ItemConfirmMsg() : id(0), ok(0), quantity(0), quality(0.0f), charges(0.0f), functionKind(0), level(0),
-                       unique(0), trade(0), price(0), reason(0), toKey(0u), toHave(0), landHas(0), landWhere(0), landX(0), landY(0) {}
+                       unique(0), trade(0), price(0), reason(0), toKey(0u), toHave(0), landHas(0), landWhere(0), landX(0), landY(0), refuseWhy(0) {}
 };
 
 void InstallItems();          // preload, MAIN THREAD: the four hooks

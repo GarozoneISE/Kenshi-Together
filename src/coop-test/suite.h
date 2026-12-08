@@ -2246,6 +2246,12 @@ void t_worktrace_carry();
 void t_worktrace_keysector();
 void t_worktrace_recent();
 void t_worktrace_wiring();
+/* suite_part_g27.cpp (guard G27, 2026-12-08): a deposit the box's writer refuses says why and is not replayed a thousand times - src/common/givecount.h */
+void t_g27_refuse_why();
+void t_g27_loop();
+void t_g27_recent_goal();
+void t_g27_replay();
+void t_g27_wiring();
 
 }   /* namespace suite */
 

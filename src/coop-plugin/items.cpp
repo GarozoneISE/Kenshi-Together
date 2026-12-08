@@ -193,6 +193,7 @@ static swlogbudget::Gate s_rlArriveLines;   /* [BOXOWN] ownerArrive applied key 
 static swlogbudget::Gate s_rlArriveWarnLines;   /* [BOXOWN] ownerArrive LATE answer */
 static swlogbudget::Gate s_rlBad;   /* [SHOP] record */
 static swlogbudget::Gate s_rlBagReqWrongPack;   /* [ITEMS] request */
+static swlogbudget::Gate s_rlG27Refused;   /* [ITEMS] G27 request refused here */
 static swlogbudget::Gate s_rlBjAskedBad;   /* [BOXJRN] malformed BOX_ASKED from */
 static swlogbudget::Gate s_rlBjLines;   /* [BOXJRN] */
 static swlogbudget::Gate s_rlBjTakenBad;   /* [BOXREC] malformed BOX_TAKEN from */
@@ -14962,8 +14963,16 @@ int ItShowSameSidAtPod(::InventorySection* sec, int x, int y, const char* wantSi
 }
 int ItShowDropAtFeetPod(void* inv, void* item);   /* gz-packtake (audit lead 3): defined below, in this same unnamed namespace */
 /* cause-sac (G21): the counters of src/common/givecount.h's roads (ItShowStart, ItCrossTransfer, ItGiveRefusedRepublish) */
-enum { kGcSentLive = 0, kGcEscrowCount = 1, kGcNgAllowed = 2, kGcNgRefused = 3, kGcRepublished = 4, kGcSlots = 5 };
-long long g_gcN[kGcSlots] = { 0, 0, 0, 0, 0 };
+/* G27: kGcLoopPause a refusal loop paused a (character, box, item); kGcLoopHeld a give with no click refused here during such a pause;
+   kGcRecentGoal a give judged by the character's goal of a moment ago (the plan read no goal); kGcWhyGot a refusal that named its reason */
+enum { kGcSentLive = 0, kGcEscrowCount = 1, kGcNgAllowed = 2, kGcNgRefused = 3, kGcRepublished = 4, kGcLoopPause = 5, kGcLoopHeld = 6,
+       kGcRecentGoal = 7, kGcWhyGot = 8, kGcSlots = 9 };
+long long g_gcN[kGcSlots] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+/* G27 (src/common/givecount.h): the refusal loop's rows (character, box, item) and each character's storing / work goal of a moment ago.
+   MAIN THREAD (ApplyItemConfirm notes, ItCrossTransfer asks). */
+const int kG27LoopRows = 32, kG27GoalRows = 32;
+givecount::LoopRow g_g27Loop[kG27LoopRows];     /* zero at load: every row unused */
+givecount::GoalMemo g_g27Goal[kG27GoalRows];    /* zero at load: every row unused */
 /* MAIN THREAD, from ItCrossTransfer right after the request went out. Anything unexpected leaves today's road (the put-back stands
    until the answer) - never a half-held move. */
 void ItShowStart(ItPending* p, int dir, int isSplit, int merged, int recreated, int aiTakeOne, int keepToday, int trade,
@@ -16565,12 +16574,39 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
         const int targetsDest = (pl.hasCur != 0
             && ((pl.cur.kind == aiplan::kTgtKey && ghostHalf.kind == kKindBox && ghostHalf.boxKey[0] != 0 && std::strcmp(pl.cur.key, ghostHalf.boxKey) == 0)
                 || (pl.cur.kind == aiplan::kTgtUid && ghostHalf.kind == kKindChar && ghostUid != 0 && pl.cur.uid == ghostUid))) ? 1 : 0;
-        const int ng = givecount::NoGestureGive(1, fromChar, pl.hasCur, pl.cur.type, (pl.source == aiplan::kSrcJob) ? 1 : 0,
-                                                (pl.source == aiplan::kSrcOwn) ? 1 : 0, targetsDest);
+        const int ng0 = givecount::NoGestureGive(1, fromChar, pl.hasCur, pl.cur.type, (pl.source == aiplan::kSrcJob) ? 1 : 0,
+                                                 (pl.source == aiplan::kSrcOwn) ? 1 : 0, targetsDest);
+        /* G27 (src/common/givecount.h): a plan that reads no goal between two goals is judged by the storing / work goal that explained
+           this character's give a moment ago (GoalMemo, kRecentGoalMs); then a (character, box, item) the box's writer refused again
+           and again is paused (the refusal loop, noted in ApplyItemConfirm) - refused here with no ask, the item stays with the
+           character. A click never comes here (noGesture 0). */
+        const unsigned int g27Now = ::GetTickCount();
+        int g27Type = 0;
+        const int g27Recent = (fromChar != 0) ? givecount::GoalMemoRecent(g_g27Goal, kG27GoalRows, mineUid, g27Now, &g27Type) : 0;
+        const int ngMemo = givecount::RecentVerdict(ng0, pl.hasCur, pl.cur.type, g27Recent);
+        const int g27Paused = (fromChar != 0 && ghostHalf.kind == kKindBox && ghostHalf.boxKey[0] != 0)
+            ? givecount::LoopPaused(g_g27Loop, kG27LoopRows, mineUid, givecount::Fnv(ghostHalf.boxKey), givecount::Fnv(dst.baseSid), g27Now) : 0;
+        const int ng = givecount::PauseVerdict(ngMemo, g27Paused);
+        if (fromChar != 0) givecount::GoalMemoNote(g_g27Goal, kG27GoalRows, mineUid, ng0, pl.cur.type, g27Now);
         const std::string goal = (pl.hasCur != 0)
             ? "type " + N((long long)pl.cur.type) + " source " + N((long long)pl.source)
               + (pl.cur.kind == aiplan::kTgtKey ? " on bld " + std::string(pl.cur.key) : pl.cur.kind == aiplan::kTgtUid ? " on uid " + N((long long)pl.cur.uid) : std::string())
-            : std::string("none");
+            : (ng == givecount::kNgRecent || (ng == givecount::kNgPaused && ngMemo == givecount::kNgRecent))
+              ? "none; type " + N((long long)g27Type) + " a moment ago" : std::string("none");
+        if (ng == givecount::kNgRecent) ++g_gcN[kGcRecentGoal];
+        if (ng == givecount::kNgPaused)
+        {   /* G27: the refusal loop's pause - the same ending as a refusal below, its own counter and line */
+            const long long nh = ++g_gcN[kGcLoopHeld];
+            ItRefundUnclaimed(dir, refundTrade, price, mineUid, src.seq, dst.seq, dst.baseSid, &ghostHalf, &keeperAtMove, "g27Paused",
+                              "refused: the box's writer refused this deposit again and again (G27 pause)");
+            if (isSplit == 0) ItGiveRefusedRepublish(src, srcUid, srcSec, landedX, landedY);
+            if (givecount::SayNth(nh) != 0)
+                DebugLog("[ITEMS] G27 give paused - '" + std::string(dst.baseSid) + "' x" + N((long long)src.quantity) + " from " + ItStHalfText(src, srcUid)
+                         + " into " + ItStHalfText(dst, dstUid) + ": the box's writer refused this deposit " + N((long long)givecount::kLoopK)
+                         + " times running - no click, so the engine's move is undone, the item stays with the giver, nothing is asked (goal "
+                         + goal + ") (G27 loopHeld #" + N(nh) + ")");
+            return;
+        }
         if (ng == givecount::kNgRefuse)
         {
             const long long nr = ++g_gcN[kGcNgRefused];
@@ -16591,7 +16627,7 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
                 DebugLog("[CONSERVE] give with no click: '" + std::string(dst.baseSid) + "' from " + ItStHalfText(src, srcUid) + " into "
                          + ItStHalfText(dst, dstUid) + " - removed x" + N((long long)src.quantity) + ", the object holds x" + N((long long)giveLive)
                          + ", merged onto it from our other objects x" + N((long long)oursMerged) + ", asked x" + N((long long)giveAsk)
-                         + "; stands: " + givecount::NoGestureWord(ng) + " (goal " + goal + ") (giveNoGesture allowed #" + N(na) + ")");
+                         + "; stands: " + givecount::NoGestureWordG27(ng) + " (goal " + goal + ") (giveNoGesture allowed #" + N(na) + ")");
         }
     }
     if (dir != 0 && giveAsk != src.quantity)
@@ -17166,6 +17202,7 @@ const int kRefCreate = 5, kRefPlace = 6, kRefOutOfRange = 7;
 const int kRefBag = 8;   /* inv3a: a TAKE of a backpack whose contents could not be carried whole - put back, refused */
 const int kRefWrongItem = 9;   /* cell1: the cell holds a different record than the one asked for - nothing taken */
 const int kRefShadowed = 10;   /* cell1: S2-66 found the record, but the cell's own answer (getItemAt) is another item */
+const int kRefTheftCaught = 11;    /* GZ-THEFT: the writer's caught roll noticed the thief - nothing taken (moved here for G27's request watch) */
 // E22b-2 (P6b) / review-p5y HIGH-3. THE OBJECT IS NO LONGER DESTROYED HERE. It used to be: the owner removed
 // the real item, destroyed it, answered ok=1, and if the taker then could not place it the item existed on
 // neither machine and nothing told anybody. It is handed back through `keptOut` instead and held ALIVE in the
@@ -34613,6 +34650,7 @@ struct ItReqRecvWatch
     const ItemConfirmMsg& cf;
     const int& reason;
     int on, before, cellRead;
+    int fullAct;   /* G27: a box give's no-free-square road (coopgive::kFm*, -1 not asked) - noRoom / noFreeSquare told apart from placeFailed */
     ::InventorySection* sec;
     long long c0[kReqWhyN];
     static void Take(long long* d)
@@ -34624,31 +34662,32 @@ struct ItReqRecvWatch
         d[20] = g_bagReqShadowed;
     }
     ItReqRecvWatch(const ItemRequestMsg& rr, unsigned int p, const ItemConfirmMsg& c, const int& why)
-        : r(rr), peer(p), cf(c), reason(why), on(0), before(-9), cellRead(0), sec(0)
+        : r(rr), peer(p), cf(c), reason(why), on(0), before(-9), cellRead(0), fullAct(-1), sec(0)
     {
         on = (rr.ownerUid == 0 && !rr.ownerBoxKey.empty() && GrIsGroundKey(rr.ownerBoxKey.c_str()) == 0) ? 1 : 0;
         Take(c0);
     }
     void Cell(::InventorySection* s) { sec = s; cellRead = 1; if (on != 0) before = ItCellQty(s, r.ownerX, r.ownerY); }
+    void Full(int act) { fullAct = act; }
+    /* G27 (src/common/givecount.h): the reason this request is refused, read off the counters that rose since the start - set on the
+       refusal's answer (ItSendConfirmW) and named in this watch's line. */
+    int WireWhy() const
+    {
+        typedef char G27WatchOrder[(kReqWhyN == givecount::kRwWatchN) ? 1 : -1];
+        long long d[kReqWhyN];
+        Take(d);
+        return givecount::WatchWhy(swkeycap::FirstRise(c0, d, kReqWhyN), (fullAct == coopgive::kFmNoRoom) ? 1 : 0,
+                                   (fullAct == coopgive::kFmNoStack) ? 1 : 0, reason, (reason == kRefTheftCaught) ? 1 : 0, cellRead);
+    }
     ~ItReqRecvWatch()
     {
         if (on == 0) return;
-        static const char* const kWhy[kReqWhyN] = { "badDirOrNotReady", "requesterNotOwner (the asker does not run the taker)", "takerSlot",
-            "ownerTableFull (busy - ask again)", "wrongPack", "bagNoPath (no such pack here)", "posFault (the box's position was not read)",
-            "notHolder (this game does not hold the box's area)", "bjrefuse (TEST-ONLY lever)", "accessPolicy", "shopTradeMismatch", "shopNotACounter",
-            "noItemAtCell", "short (fewer units than asked)", "unreadable", "createFailed", "placeFailed (no room)", "outOfRange", "fault",
-            "wrongItem", "bagShadowed" };
-        long long d[kReqWhyN];
-        Take(d);
         const int applied = (cf.ok != 0) ? 1 : 0;
         std::string why = "other";
         if (applied == 0)
         {
-            const int i = swkeycap::FirstRise(c0, d, kReqWhyN);
-            if (i >= 0) why = kWhy[i];
-            else if (reason != 0) why = "refusal code " + N((long long)reason);
-            else if (cellRead != 0) why = "refused after the move (the hand-over record, or the answer)";
-            else why = "notReached (the box or its section did not resolve here, or a shop / test refusal)";
+            const int w = (cf.refuseWhy != 0) ? cf.refuseWhy : WireWhy();
+            why = std::string(givecount::RefuseWhyName(w)) + " (reason " + N((long long)w) + ")";
         }
         const int after = (sec != 0) ? ItCellQty(sec, r.ownerX, r.ownerY) : -9;
         ItBoxRecvLine(r.ownerBoxKey, net::PlayerSlotOfKey(peer), applied, why.c_str(), std::string(r.dir == 0 ? "take" : "give") + " request " + N((long long)r.id)
@@ -34658,6 +34697,27 @@ struct ItReqRecvWatch
 private:
     ItReqRecvWatch& operator=(const ItReqRecvWatch&);
 };
+/* G27 (src/common/givecount.h): THE ANSWER TO A CHARACTER / BOX REQUEST, WITH ITS REASON WHEN IT IS A REFUSAL. 2026-12-08: the host's
+   Rin was refused 1096 times in 60 s by the friend's game on a campfire's input cell and the host's log could only say "REFUSED by the
+   game asked". A refusal now names why (cf.refuseWhy, on the price field of a refusal with no trade - no protocol change), and this game
+   writes it too, up to 5 lines a minute per box (or character), then one count line. MAIN THREAD. */
+long long g_g27WhySent[givecount::kRwCount] = { 0 };
+bool ItSendConfirmW(ItemConfirmMsg& cf, const ItReqRecvWatch& qw)
+{
+    if (cf.ok == 0 && cf.refuseWhy == 0) cf.refuseWhy = qw.WireWhy();
+    if (cf.ok == 0 && cf.refuseWhy > 0 && cf.refuseWhy < givecount::kRwCount)
+    {
+        const long long n = ++g_g27WhySent[cf.refuseWhy];
+        const ItemRequestMsg& r = qw.r;
+        const std::string subject = (r.ownerUid != 0) ? "uid " + N((long long)r.ownerUid) : "box '" + r.ownerBoxKey + "'";
+        if (const int sw_qd = QuietLogDecide(&s_rlG27Refused, "[ITEMS] G27 request refused here", LogKeyOf(subject), LogKeyText(subject)))
+            RateLogOut(sw_qd, "[ITEMS] G27 request " + N((long long)r.id) + " from slot " + N((long long)net::PlayerSlotOfKey(qw.peer)) + " ("
+                       + std::string(r.dir == 0 ? "take" : "give") + " '" + r.baseSid + "' x" + N((long long)r.quantity) + " into " + subject + " "
+                       + r.ownerSection + " " + N((long long)r.ownerX) + "," + N((long long)r.ownerY) + ") REFUSED here: "
+                       + givecount::RefuseWhyName(cf.refuseWhy) + " - the asker is told this reason (refusals with this reason: " + N(n) + ")");
+    }
+    return ItSendConfirm(cf);
+}
 /* T-1401: the held counts of the [ITEMS] box lines and the box changes received - all: every box holding lines (a REPORT, so a bug
    report carries them); else the boxes a minute old (ItemsTick, every 5 s). MAIN THREAD. */
 void ItLogCapsFlush(bool all)
@@ -34697,7 +34757,7 @@ enum { kGzThiefSkipped = 0, kGzThiefRolled, kGzRolled, kGzCaught, kGzNotCaught, 
        kGzCellNotReady, kGzRollFault, kGzCount };
 long long g_gz[kGzCount] = { 0 };
 long long g_gzJudge[gztheft::kJudgeCount] = { 0 };   /* every box TAKE judged, by Judge's answer */
-const int kRefTheftCaught = 11;    /* GZ-THEFT: the writer's caught roll noticed the thief - nothing taken (the ref codes are above) */
+/* kRefTheftCaught (GZ-THEFT): with the other ref codes above (G27: the request watch names it) */
 const size_t kGzFactionNotReal = 0x1D0;   /* Faction: the record's "not real" bool (playerstab.cpp kFacNotRealOff; isStealing 0x710C40 reads it) */
 /* 1 read: the n bytes at `at` */
 int GzReadBytesPod(const void* at, unsigned char* out, size_t n)
@@ -34955,7 +35015,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
         /* E22c-2 (P7n): the same cross-check the box MOVE path makes, on the same building, so a run's
            agree/disagree numbers cover both roads and not only the one the two players happen to use. */
         ItBoxIdCrossCheck(bld, r.ownerBoxId.c_str());
-        if (sec == 0) { ++g_reqRefused; cf.ok = 0; if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed; return; }
+        if (sec == 0) { ++g_reqRefused; cf.ok = 0; if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed; return; }
         ItEntry be; ItClear(&be);
         be.kind = kKindBox; be.box = bld;
         std::strncpy(be.boxKey, r.ownerBoxKey.c_str(), kBoxKeyCap - 1);
@@ -34969,14 +35029,14 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
         {
             ++g_boxPosFault; ++g_reqRefused;
             cf.ok = 0;
-            if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+            if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
             return;
         }
         if (ItBoxVerdict(be) != kBoxMine)
         {
             ++g_reqRefNotOwned; ++g_reqRefused;
             cf.ok = 0;
-            if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+            if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
             return;
         }
         if (r.askId != 0ULL && g_bjRefuseLeft > 0)
@@ -34986,7 +35046,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
             DebugLog("[ITEMS] T-1346 bjrefuse TEST-ONLY lever: journal ask " + N((long long)r.id) + " (" + std::string(r.dir == 0 ? "take" : "put") + " of "
                      + N((long long)r.quantity) + " '" + r.baseSid + "' box " + r.ownerBoxKey + ") REFUSED (" + N((long long)g_bjRefuseLeft) + " refusals left)");
             cf.ok = 0;
-            if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+            if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
             return;
         }
         if (!BoxAccessAllowed(bld, fromPeer, false))   /* the peer this message ARRIVED FROM - never a uid, and never "local" (review-p6h HIGH-1: the host is peer 0) */
@@ -34994,7 +35054,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
             ++g_boxRefusedPolicy; ++g_reqRefused;
             ItBoxSay(kSayPolicy, "a request was refused by the access policy (E36 / decision 40)");
             cf.ok = 0;
-            if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+            if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
             return;
         }
         // ================= E35 (P6o) / decision 41: THE SHOPKEEPER'S CATS =================
@@ -35011,7 +35071,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
                 ErrorLog("[ITEMS] shop request " + N((long long)r.id) + " REFUSED: trade kind "
                          + N((long long)r.trade) + " does not match direction " + N((long long)r.dir)
                          + " - a purchase must take OUT of the shop and a sale must put IN. Nothing moved.");
-                if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+                if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
                 return;
             }
             /* T-164 B4-4: THE HOLDER RE-CHECKS FROM ITS OWN LIST. The building must be a piece of a trader home in THIS game's
@@ -35025,7 +35085,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
                 ++g_shopNotACounter; ++g_reqRefused; cf.ok = 0;
                 DebugLog("[ITEMS] shop request " + N((long long)r.id) + " REFUSED notACounter: box " + r.ownerBoxKey
                          + " is no piece of a trader home with a keeper in this game's shop-stock list (T-164 B4-4). Nothing moved.");
-                if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+                if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
                 return;
             }
             /* P6y (review-p6o MEDIUM-3), re-aimed by T-164 B4-4: the build must never move a shop's cats on a player faction's
@@ -35046,7 +35106,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
                                  : "land somewhere this game could not establish (the keeper's faction would not read)"))
                          + ". Nothing moved; the requester's own copy was already put back before the request"
                            " was sent (E35 / review-p6o MEDIUM-3).");
-                if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+                if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
                 return;
             }
             if (tradeKeeper != 0 && ShopKeeperRecordRole(tradeKeeper) != 0)
@@ -35057,7 +35117,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
                 ++shopst::g_oldRoadRefused;
                 DebugLog("[SHOP] request " + N((long long)r.id) + " by the plain item road on a keeper the shop record carries - REFUSED before"
                          " anything moved (counted shopFold oldRoadRefused)");
-                if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+                if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
                 return;
             }
             /* T-1 B4-1: TEST-ONLY refusenext - the earliest point where the holder would otherwise accept: every shop
@@ -35072,7 +35132,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
                          + N((long long)g_refuseNextLeft) + " id=" + N((long long)r.id) + " trade="
                          + N((long long)r.trade) + " price=" + N((long long)r.price) + " peer=" + N((long long)fromPeer)
                          + " (TEST-ONLY lever: refused before anything moved on this game)");
-                if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+                if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
                 return;
             }
             tradeBld = bld;
@@ -35091,7 +35151,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
                              " engine credited it for the sale locally the moment it dragged the item, and a"
                              " refusal that reverted only the item left the money made out of nothing"
                              " (E35 / decision 41; review-p6y MEDIUM-1).");
-                    if (!ItSendConfirm(cf)) ++g_reqConfirmSendFailed;
+                    if (!ItSendConfirmW(cf, qw)) ++g_reqConfirmSendFailed;
                     return;
                 }
                 tradePaid = r.price;
@@ -35135,6 +35195,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
             // `c` is 0 - a box has no platoon - and ItOwnerGive passes it straight to ItCreateItem, which
             // finds a scratch container elsewhere for exactly this case.
             ok = ItOwnerGive(0, sec, &mm, r.ownerX, r.ownerY, &landedX, &landedY, &reason, &r.bag, &built, &gfull);
+            qw.Full(gfull.act);   /* G27: noRoom / noFreeSquare named on the refusal */
             if (gfull.act >= 0)
             {   /* T-932: the box had no free square for it */
                 const std::string head = "[ITEMS] give " + N((long long)r.id) + " into box '" + r.ownerBoxKey + "' " + r.ownerSection + " "
@@ -35321,7 +35382,7 @@ void ApplyItemRequest(const ItemRequestMsg& r, unsigned int fromPeer)
     }
     {   /* inv7c: the ok CONFIRM for a TAKE went out (or is held to go out) - from here the taker may place it, so the row's
            10 s end is escrow, not a blind rollback. A confirmation that could not be sent keeps the old rollback. */
-        const bool cfOut = ItSendConfirm(cf);
+        const bool cfOut = ItSendConfirmW(cf, qw);
         if (!cfOut) ++g_reqConfirmSendFailed;
         if (cfOut && ok != 0 && r.dir == 0)
             for (int q = 0; q < kOwnerPendCap; ++q)
@@ -41764,6 +41825,38 @@ void ApplyItemConfirm(const ItemConfirmMsg& cf, unsigned int fromPeer)
     std::memcpy(&p, pp, sizeof(ItPending));
     pp->used = 0;
 
+    /* G27 (src/common/givecount.h): THE REFUSAL LOOP. A give of our character into a box another game writes: kLoopK refusals of the same
+       (character, box, item) within kLoopWindowMs pause that character's gives with no click into that box (ItCrossTransfer refuses
+       them here, with no ask - the item stays with the character); a yes clears the row. 2026-12-08: Rin's meat, 1096 refusals in 60 s. */
+    std::string g27Why;   /* the refusal's reason as the writer named it, for the lines below */
+    if (cf.ok == 0)
+    {
+        g27Why = (cf.refuseWhy != 0) ? std::string(givecount::RefuseWhyName(cf.refuseWhy))
+               : (cf.reason == coopground::kGroundReasonBusy) ? std::string(givecount::RefuseWhyName(givecount::kRwBusy))
+               : std::string(givecount::RefuseWhyName(givecount::kRwNone));
+        if (cf.refuseWhy != 0) ++g_gcN[kGcWhyGot];
+    }
+    if (p.dir == 1 && p.ghostIsBox != 0 && p.ghostBoxKey[0] != 0 && p.mineUid != 0 && p.takeOneConsume == 0)
+    {
+        const unsigned int lu = p.mineUid, lb = givecount::Fnv(p.ghostBoxKey), ls = givecount::Fnv(p.baseSid);
+        if (cf.ok != 0) givecount::LoopNoteYes(g_g27Loop, kG27LoopRows, lu, lb, ls);
+        else
+        {
+            const int lw = (cf.refuseWhy != 0) ? cf.refuseWhy : (cf.reason == coopground::kGroundReasonBusy) ? givecount::kRwBusy : givecount::kRwNone;
+            const unsigned int pauseMs = givecount::LoopNoteRefused(g_g27Loop, kG27LoopRows, lu, lb, ls, lw, ::GetTickCount());
+            if (pauseMs != 0u)
+            {
+                const long long np = ++g_gcN[kGcLoopPause];
+                if (givecount::SayNth(np) != 0)
+                    ErrorLog("[ITEMS] G27 refusal loop: uid " + N((long long)lu) + "'s give of '" + std::string(p.baseSid) + "' into box '" + std::string(p.ghostBoxKey)
+                             + "' was refused " + N((long long)givecount::kLoopK) + " times within " + N((long long)(givecount::kLoopWindowMs / 1000u))
+                             + " s (last reason: " + g27Why + ") - its gives with no click into that box are refused here for "
+                             + N((long long)(pauseMs / 1000u)) + " s, with no ask: the item stays with the character; a click is never paused"
+                             " (G27 loopPauses #" + N(np) + ")");
+            }
+        }
+    }
+
     if (cf.ok == 0)
     {
         if (p.takeOneConsume != 0) ++g_t1ConsumeRefused;   /* par1: the unit stays in the writer's box */
@@ -41776,7 +41869,7 @@ void ApplyItemConfirm(const ItemConfirmMsg& cf, unsigned int fromPeer)
         ++g_reqRefusedHere;
         if (g_reqRefusedHere == 1)
             DebugLog("[ITEMS] item request " + N((long long)p.id) + " REFUSED by the owner of uid "
-                     + N((long long)p.ghostUid) + " - nothing changed here. decision 38's rule is to refuse and"
+                     + N((long long)p.ghostUid) + " (reason: " + g27Why + ") - nothing changed here. decision 38's rule is to refuse and"
                      + " let the player try again, never to guess at a nearby slot. Logged once per session;"
                      + " the running count is the refused field of the itemReq token");
         /* P7a fold 3 (review-p6y HIGH-1). THE ITEM WAS PUT BACK BEFORE THE REQUEST WENT OUT; THE CATS WERE
@@ -41788,7 +41881,7 @@ void ApplyItemConfirm(const ItemConfirmMsg& cf, unsigned int fromPeer)
         if (p.ghostIsBox != 0 || p.localIsBox != 0)
             ItBoxTrace(swboxtrace::kRefused, std::string(p.ghostIsBox != 0 ? p.ghostBoxKey : p.localBoxKey), "request id=" + N((long long)p.id)
                        + std::string(p.dir == 0 ? " take" : " give") + " item='" + std::string(p.baseSid) + "' qty=" + N((long long)p.quantity)
-                       + " REFUSED by the game asked (sender key " + N((long long)ItEscSenderKey(fromPeer)) + ", owner uid " + N((long long)p.ghostUid)
+                       + " REFUSED by the game asked: " + g27Why + " (sender key " + N((long long)ItEscSenderKey(fromPeer)) + ", owner uid " + N((long long)p.ghostUid)
                        + ") - what showed here at once goes back");
         ItRefundTrade(p, "holderRefused", "the holder refused the request");   /* T-164 B4-2: the exact charge; the keeper's half (F4) inside */
         ItOwnHandOver(p.mineUid, p.baseSid, p.quantity, p.dir == 0 ? coop::kHandIn : coop::kHandOut, p.id, 0, coop::kHandRequester);   /* mmo6 fold: mark only */
@@ -43198,6 +43291,10 @@ std::string ItemsDetail()
          + " itemGiveFull[tried,pack,unread,noStack,noRoom,merged,nothingIn,partUndone,partUndoFailed,unknown,closeSkipped]="
          + N(g_giveFull[0]) + "," + N(g_giveFull[1]) + "," + N(g_giveFull[2]) + "," + N(g_giveFull[3]) + "," + N(g_giveFull[4]) + "," + N(g_giveFull[5])
          + "," + N(g_giveFull[6]) + "," + N(g_giveFull[7]) + "," + N(g_giveFull[8]) + "," + N(g_giveFull[9]) + "," + N(g_giveFull[10])
+         /* cause-sac (G21) and G27: the give's count, the no-click verdict, the refusal loop's pauses, the recent goal, refusals that named a reason */
+         + " giveCount[sentLive,escrowCount,ngAllowed,ngRefused,republished,loopPauses,loopHeld,recentGoal,whyGot]="
+         + N(g_gcN[kGcSentLive]) + "," + N(g_gcN[kGcEscrowCount]) + "," + N(g_gcN[kGcNgAllowed]) + "," + N(g_gcN[kGcNgRefused]) + "," + N(g_gcN[kGcRepublished])
+         + "," + N(g_gcN[kGcLoopPause]) + "," + N(g_gcN[kGcLoopHeld]) + "," + N(g_gcN[kGcRecentGoal]) + "," + N(g_gcN[kGcWhyGot])
          /* T-889 step 2: the hand-over record (pp.handover) */
          + " itemHandover[held,in,closedLive,query,vHolds,vNot,vUnknown,restoredLive,restoredRebuilt,closedByVerdict,lineFail,lineFull,rebuildFail,"
            "peerFull,unreadMoved]="

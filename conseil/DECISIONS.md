@@ -51,6 +51,10 @@ Remplace le délai de 5 jours de la règle du 2026-12-07. Chantier en cours (tow
 - Lots A, B et C du conseil : **lancés**.
 - Remboursement : 60 viandes séchées et 55 livres perdus, donnés sur les persos de l'utilisateur (pas sur Yosuke, le perso de l'ami).
 
+## 2026-12-08 (soir)
+- Vente d'animaux aux marchands qui en vendent (règle non vanilla) : **oui**. Prix de base : « la moitié du prix, à l'âge + stats » (moitié du prix d'achat chez ce marchand, modulée par l'âge et les stats de l'animal). Le détail de la formule passe par le conseil si besoin, avec mesure avant/après.
+- Donner un perso à l'autre joueur : le bouton GIVE existant (T-1135) suffit ; essai en jeu à faire.
+
 ## Règles permanentes (des instructions de l'utilisateur)
 - Parité avec Kenshi solo par défaut ; toute règle non vanilla demande son accord.
 - Aucun prix, aucune fréquence ni règle d'économie ne change sans mesure avant/après et sans son accord.

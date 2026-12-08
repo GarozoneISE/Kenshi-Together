@@ -15,6 +15,7 @@
 #include "../../common/dlglockwire.h"   /* T-1429 s14: ContextLockKey - the NPC's lasting dialogue lock key in CONTEXT */
 #include "../../common/aiplan.h"   /* T-1482 (protocol 249): the plan block on INTENT, XFER and RELEASE */
 #include "../../common/groundname.h"   /* T-693: the id kind on the ground item messages (IdKindPut / IdKindGet) */
+#include "../../common/givecount.h"   /* G27: a refusal's reason rides the ITEM_CONFIRM's price field (WirePrice / WireWhy) */
 #include "../../common/shopwin.h"   /* T-1451 design 3 (protocol 242): the ITEM_MOVE save-number trailer 'BSQ1' */
 #include "../../common/holdwire.h"   /* P105 build 2 (protocol 126): HOLD / LAND, the 'HLD1' / 'LND1' / 'RQT1' trailers */
 #include "../../common/screentake.h"   /* T-1260 (protocol 217): the 'STK1' block - a screen take's source checked by its owner */
@@ -4119,8 +4120,10 @@ static bool ItemConfirmBody(const coop::ItemConfirmMsg& c, std::vector<char>& b,
         PutItemFields(&b, c.baseSid, c.companySid, c.materialSid, c.colorSid,
                       c.quality, c.charges, c.functionKind, c.level, c.unique);
     // E35 (P6o): what the HOLDER settled, at the end and unconditional for the same reason as on the request.
-    b.push_back((char)(unsigned char)(c.trade == 1 ? 1 : (c.trade == 2 ? 2 : 0)));
-    PutU32(&b, (unsigned int)c.price);
+    const int wireTrade = (c.trade == 1 ? 1 : (c.trade == 2 ? 2 : 0));
+    b.push_back((char)(unsigned char)wireTrade);
+    /* G27: a refusal of a request with no trade names its reason in the price field (it was always 0 there; no asker reads it) */
+    PutU32(&b, (unsigned int)givecount::WirePrice(c.ok, wireTrade, c.price, c.refuseWhy));
     /* T-164 B4-4 (protocol 92): the answer to a shop request - the 'SHC1' block, right after the trade block (before GND1). */
     if (c.shop.has != 0 && !coopshop::EncodeCf(&b, c.shop))
     { ErrorLog("[net] ITEM_CONFIRM " + N((long long)c.id) + ": its shop block would not encode - NOT SENT"); return false; }
@@ -6031,6 +6034,9 @@ static bool ParseItemConfirmBody(const Message& m, coop::ItemConfirmMsg& c, bool
         if (!GetU32(m.payload, at, &price)) { ErrorLog("[net] malformed ITEM_CONFIRM (price) - REFUSED"); if (!quiet) coop::ItemConfirmRefusedHere(c.id, m.peer); return false; }
         c.price = (int)price; at += 4;
         if (c.price < 0) { ErrorLog("[net] ITEM_CONFIRM with a negative price - REFUSED"); if (!quiet) coop::ItemConfirmRefusedHere(c.id, m.peer); return false; }
+        /* G27: a refusal with no trade carries the writer's reason here, never a price */
+        c.refuseWhy = givecount::WireWhy(c.ok, c.trade, c.price);
+        if (c.refuseWhy != 0) c.price = 0;
     }
     /* T-164 B4-4 (protocol 92): the optional 'SHC1' shop answer, right after the trade block (before GND1). Cut or out of range:
        REFUSED (the requester's own 10 s timeout then gives the reservation / escrow back). */
