@@ -78,6 +78,7 @@ static swlogbudget::Gate s_rlPoseLayerAllowedUnknownLogged;   /* [POSE] layer se
 static swlogbudget::Gate s_rlPoseLayerLogged;   /* [POSE] layer send */
 #include "../common/spacedlog.h"   /* lot A 2026-12-08 (G17): [POSE] layer pick refused, one full line per text per 10 minutes */
 static swspaced::Table s_spPoseLayerNotAllowed;   /* [POSE] layer pick refused */
+static swspaced::Table s_spPoseIdleLet;   /* animparity 5 (G25): [POSE] rest pose let through / let go, one full line per text per 10 minutes */
 static swlogbudget::Gate s_rlPrisonLogged;   /* [ARREST] */
 static swlogbudget::Gate s_rlProneParkLogged;   /* [M4] STATE corrected */
 static swlogbudget::Gate s_rlRehandleRefused;   /* [M1] uid */
@@ -10086,6 +10087,12 @@ poselayer::Range g_layerStanceRanges[2 * kAimRangeCap];   // animparity 3: the i
 int g_layerStanceRangeCount = 0;
 long long g_poseStanceLetThrough = 0;   // owner: animparity 3 - a refused stance chooser's weapon / guard stance of a still owner out of combat, sent as a pose (each time a character's pick changes)
 long long g_poseStanceCombatRefused = 0;   // owner: animparity 3 - the same stance kept refused because the owner's combat mode read on or unread
+int g_layerIdleRangeCount = 0;   // animparity 5 (G25): how many of g_layerStanceRanges' first pieces are the idle chooser's own (AnimCtlIdle row; MAIN THREAD: written at install)
+long long g_poseIdleLetThrough = 0;   // owner: animparity 5 (G25) - the idle chooser's 'idle_stand_*' of a still player's character out of combat, not sneaking, not carried, let through (each time a character's pick changes)
+long long g_poseIdleHeldBack = 0;     // owner: animparity 5 - frames a player's character's 'idle_stand_*' of the idle chooser stayed refused (combat on, sneaking, carried, or one of them unread)
+long long g_poseIdleEndReliable = 0;  // owner: animparity 5 - the end of a sent rest pose pushed on the reliable channel
+long long g_poseIdleLeft = 0;         // copy: animparity 5 - a rest pose the copy played let go: the copy stood past kIdleStandLeaveDist from its owner's streamed spot
+long long g_poseIdleLogged = 0;
 unsigned long long g_layerImageBegin = 0, g_layerImageEnd = 0;
 long long g_layerCallsMain = 0;         // detour: layer-play calls on the main thread (only that thread writes it)
 long long g_layerCallsOffMain = 0;      // detour: ... off the main thread (interlocked)
@@ -11423,6 +11430,30 @@ static void PoseLayerOutsideCheck()
              + " without one (refused)");
 }
 
+// animparity 5 (G25): the owner's carried byte - 1 carried, 0 not, -1 not read (BeingCarried says 'not carried' for unread)
+static int PoseCarriedRead(const void* c)
+{
+    unsigned char b = 0;
+    if (!PlausibleObject(c) || !CarryReadByte(c, kBeingCarriedOff, &b)) return -1;
+    return b != 0 ? 1 : 0;
+}
+
+// animparity 5 (G25): a rest pose let through (owner) or let go (copy) - one full line per event and animation every 10 minutes
+// (spawn.cpp s_spPoseIdleLet, src/common/spacedlog.h), the lines held meanwhile counted in it; the counters count every one
+static void PoseIdleLog(unsigned int uid, const char* name, const char* what, unsigned int rv)
+{
+    const std::string key = std::string(what) + "|" + name;
+    unsigned int held = 0, spanMs = 0;
+    if (!swspaced::Pass(&s_spPoseIdleLet, swlogbudget::KeyOf(key.c_str()), ::GetTickCount(), swspaced::kGapMs, &held, &spanMs)) return;
+    ++g_poseIdleLogged;
+    char srv[24];
+    _snprintf_s(srv, sizeof(srv), _TRUNCATE, "0x%X", rv);
+    DebugLog("[POSE] rest pose " + std::string(what) + " #" + S(g_poseIdleLogged) + " '" + std::string(name) + "' uid=" + S((long long)uid)
+             + (rv != 0 ? std::string(" (idle chooser, caller rva ") + srv + "; a player's character still, out of combat, not sneaking, not carried)"
+                        : std::string(" (the copy stood past ") + S((long long)animparity::kIdleStandLeaveDist) + " u from its owner's streamed spot: the owner walked on)")
+             + (held != 0 ? " (" + S((long long)held) + " more lines like this in the last " + S((long long)(spanMs / 1000u)) + " s were not written)" : std::string()));
+}
+
 // T-307 (owner, MAIN THREAD, PoseWatchTick - after TickWaitAi): the layer table's held state of an owned character whose
 // current-action slot is empty, read only while the AI worker is idle - its pass writes the table (bug classes 188 / 266).
 // *busy is the frame's one worker test (2 = not asked yet); a skipped read keeps a settled pick, so a busy frame never
@@ -11457,14 +11488,28 @@ static int PoseLayerAction(unsigned int uid, const void* c, int* busy, char* act
         && animparity::StanceStarted(kind, rv, g_layerImageBegin, g_layerStanceRanges, g_layerStanceRangeCount) != 0
         && animparity::StanceName(name) != 0;
     const bool stanceSent = stance && animparity::StanceLetThrough(kind, 1, name, CombatModeOnPod(c)) != 0;
-    if (!poselayer::LayerStartSendable(kind) && !stanceSent)   // decision 1236 a: a refuse-list starter's state ('jog upper', idles, stances, aim) or no note is never a pose
+    // animparity 5 (G25): the idle chooser's OWN standing rest pose ('idle_stand_normal', '_guard', '_timid', '_relax') goes through
+    // after all for a player's character standing still, out of combat, not sneaking, not carried (each unread refuses); NPCs, the
+    // guard-stance chooser's states, other 'idle...' names ('sitting idle') and every other refuse-list state stay refused
+    const bool idleStand = !poselayer::LayerStartSendable(kind) && animparity::IdleStandName(name) != 0
+        && animparity::IdleStarted(kind, rv, g_layerImageBegin, g_layerStanceRanges, g_layerIdleRangeCount) != 0;
+    const int idlePlayer = idleStand ? IsPlayerFactionPod((::Character*)c) : 0;
+    const bool idleSent = idleStand && idlePlayer == 1
+        && animparity::IdleStandLetThrough(kind, 1, name, idlePlayer, CombatModeOnPod(c), SneakRead(c), PoseCarriedRead(c)) != 0;
+    if (!poselayer::LayerStartSendable(kind) && !stanceSent && !idleSent)   // decision 1236 a: a refuse-list starter's state ('jog upper', idles, stances, aim) or no note is never a pose
     {
         if (stance) ++g_poseStanceCombatRefused;   /* frames: a stance kept refused while its owner fights */
+        if (idleStand && idlePlayer == 1) ++g_poseIdleHeldBack;   /* frames: a player's rest pose kept refused (combat, sneaking, carried, unread) */
         PoseLayerNotAllowedSeen(uid, name, kind, rv);
         if (it != g_poseLayerCand.end()) g_poseLayerCand.erase(it);
         return 0;
     }
     if (stanceSent && (it == g_poseLayerCand.end() || std::strcmp(it->second.name, name) != 0)) ++g_poseStanceLetThrough;
+    if (idleSent && (it == g_poseLayerCand.end() || std::strcmp(it->second.name, name) != 0))
+    {
+        ++g_poseIdleLetThrough;
+        PoseIdleLog(uid, name, "let through", rv);
+    }
     g_poseLayerNotAllowedLast.erase(uid);
     if (it == g_poseLayerCand.end())
     {
@@ -11944,7 +11989,12 @@ void PoseWatchTick()
         const bool nameFree = fromLayer && poselayer::LayerNameFilterSkipped(layerStartKind, layerStartRva, g_layerImageBegin,
             g_layerTurretRanges, g_layerTurretRangeCount, (it != g_poseOwn.end() && it->second.pw.kind == coopstate::kPoseAction
                                                            && std::strcmp(it->second.pw.action, act) == 0) ? 1 : 0) != 0;
-        const bool excluded = act[0] != 0 && (stumble != 0 || (!nameFree && PoseActionExcluded(act)));
+        // animparity 5 (G25): the idle chooser's rest pose PoseLayerAction let through skips the name filter's 'idle' prefix only - the
+        // rest of its name still meets the excluded words (only a let-through reaches here with a refuse-list starter); a busy frame's
+        // kept pick is the road's keptIsSent rule above
+        const bool idleFree = fromLayer && layerStartKind == poselayer::kCallerController && animparity::IdleStandName(act) != 0
+            && animparity::IdleStarted(layerStartKind, layerStartRva, g_layerImageBegin, g_layerStanceRanges, g_layerIdleRangeCount) != 0;
+        const bool excluded = act[0] != 0 && (stumble != 0 || (!nameFree && PoseActionExcluded(idleFree ? act + 4 : act)));
         // POSE-b (review-pose item 1): a pose is a LOOPED action of an owner standing still; a one-off is not sent (v1).
         // The bed below is as before (its fallback action follows the same rule).
         const bool oneOff = act[0] != 0 && !excluded && looped == 0;
@@ -12022,7 +12072,12 @@ void PoseWatchTick()
             o.pushedAt = ::GetTickCount();
             g_poseOwn[uid] = o;
         }
-        if (StatePush(uid))   // like prone/dead (F140): at once, not on the round-robin
+        // animparity 5 (G25): the end of a rest pose goes on the reliable channel - a lost end would hold the copy still (its movement
+        // drive held) while its owner walks on; the copy's own let-go (IdleStandLeave in PoseApplyTick) covers a late or reordered one
+        const bool idleEnd = was.kind == coopstate::kPoseAction && animparity::IdleStandName(was.action) != 0 && pw.kind == coopstate::kPoseNone;
+        const bool pushed = idleEnd ? StatePushReliable(uid) : StatePush(uid);
+        if (idleEnd && pushed) ++g_poseIdleEndReliable;
+        if (pushed)   // like prone/dead (F140): at once, not on the round-robin
         {
             ++g_poseSent;
             if (pw.kind == coopstate::kPoseUsing) ++g_seatUsingSent;   // T-578 SEATS
@@ -12039,6 +12094,7 @@ void PoseWatchTick()
                              + std::string(pw.action) + "' started by "
                              + (layerStartKind == poselayer::kCallerUnknown ? std::string("unknown caller rva ") + srv
                                 : layerStartKind == poselayer::kCallerTask ? std::string("task rva ") + srv
+                                : (layerStartKind == poselayer::kCallerController && animparity::IdleStandName(pw.action) != 0) ? std::string("the idle chooser's rest pose on the refuse list, let through (G25: a player's character still, out of combat, not sneaking, not carried) rva ") + srv
                                 : layerStartKind == poselayer::kCallerController ? std::string("a stance chooser on the refuse list, let through (still, out of combat) rva ") + srv
                                 : std::string("a starter not read on this busy frame (the settled pick was kept)"))
                              + " (current-action slot empty: the layer table's held state)");
@@ -12247,6 +12303,17 @@ void PoseApplyTick()
             w.applied = 0;
         }
 
+        // animparity 5 (G25): a rest pose the copy plays lets go once the copy stands past kIdleStandLeaveDist from its owner's
+        // streamed spot (the owner walked on; its end word lost or late): the action stops, the hold ends this frame, and the gate
+        // below keeps it off - the movement drive walks the copy - until it stands at its owner's spot again
+        if (w.pw.kind == coopstate::kPoseAction && w.applied == 1
+            && animparity::IdleStandLeave(w.action.c_str(), PuppetWindowDriftNow(uid), animparity::kIdleStandLeaveDist) != 0)
+        {
+            if (PoseStopPod(stop, c) < 0) ++g_poseBedFaulted;
+            w.applied = 0; w.held = false; w.afterUpdate = false; w.playedBefore = false;
+            ++g_poseIdleLeft;
+            PoseIdleLog(uid, w.action.c_str(), "let go", 0);
+        }
         // POSE-b item 2: an action pose is taken only once the copy stands within kPoseApproachDist (horizontal) of the
         // owner's streamed spot; until then it is not held, so the movement drive (push / path) walks it there. The bed's
         // own fallback action and a pose already playing are not gated.
@@ -12381,6 +12448,8 @@ std::string PoseReportToken()
          + " poseLayerNotAllowed=" + S(g_poseLayerNotAllowed)   /* T-307 review */
          + " poseLayerAllowedUnknown=" + S(g_poseLayerAllowedUnknown)   /* T-890 decision 1236 a */
          + " poseStanceLetThrough=" + S(g_poseStanceLetThrough) + " poseStanceCombatRefused=" + S(g_poseStanceCombatRefused)   /* animparity 3 */
+         + " poseIdle[letThrough,heldBack,endReliable,left]=" + S(g_poseIdleLetThrough) + "," + S(g_poseIdleHeldBack) + "," + S(g_poseIdleEndReliable)
+         + "," + S(g_poseIdleLeft)   /* animparity 5 (G25) */
          + " poseLayerStart[on,callsMain,callsOffMain,task,ctl,unknown,outside,outsideLost,full,dropped,refCtl,refNone]="
          + S((long long)g_layerStartOn) + "," + S(g_layerCallsMain) + "," + S(::InterlockedCompareExchange64(&g_layerCallsOffMain, 0, 0))
          + "," + S(::InterlockedCompareExchange64(&g_layerNoteTask, 0, 0)) + "," + S(::InterlockedCompareExchange64(&g_layerNoteCtl, 0, 0))
@@ -12486,6 +12555,7 @@ void InstallPoseLayerStart()
         g_layerStanceRangeCount = 0;
         const int sp0 = (ctl[0] != 0) ? AimRangesPod(ctl[0], g_layerStanceRanges, kAimRangeCap) : 0;
         if (sp0 > 0) g_layerStanceRangeCount = sp0;
+        g_layerIdleRangeCount = g_layerStanceRangeCount;   /* animparity 5 (G25): the first pieces are the idle chooser's own; none found = its rest poses stay refused */
         const unsigned int idleStance = ctl[5 + kLayerStanceIdleStance];
         const int sp1 = (idleStance != 0) ? AimRangesPod(idleStance, g_layerStanceRanges + g_layerStanceRangeCount, kAimRangeCap) : 0;
         if (sp1 > 0) g_layerStanceRangeCount += sp1;
@@ -12497,7 +12567,7 @@ void InstallPoseLayerStart()
         + S((long long)unplaced) + " call sites in no function), " + S((long long)nTask) + " task and " + S((long long)nCtl)
         + " controller code ranges, listed tasks without a row " + S((long long)tasksMissing) + ", without a call "
         + S((long long)tasksSilent) + ", turret job code pieces " + S((long long)g_layerTurretRangeCount)
-        + ", stance chooser code pieces " + S((long long)g_layerStanceRangeCount)
+        + ", stance chooser code pieces " + S((long long)g_layerStanceRangeCount) + " (idle chooser " + S((long long)g_layerIdleRangeCount) + ")"
         + ", stack walk " + (g_layerCapture != 0 ? "found" : "MISSING");
     if (why.empty())
     {

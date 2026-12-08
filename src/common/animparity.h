@@ -35,6 +35,24 @@
  * 4. THE BARE-HANDS PROBE (HandsKind, BareInFight). LOG ONLY, decides nothing: whether a copy fighting while its owner's hands are
  *    bare holds the engine's fists object (+0x6D0 in +0x6D8) or nothing at all - the open question behind unarmed melee not
  *    showing on the other game.
+ *
+ * 5. A STANDING REST POSE SENT AS A POSE (IdleStandLetThrough, G25, 2026-12-08). Seen in play: a player's character standing
+ *    still, unarmed, showed a different rest pose on each screen (huddled on its owner's, arms crossed on the host's). Each game's
+ *    idle chooser (AnimCtlIdle, 1.0.65 0x51C920, layer play from rva 0x51CA59) picks the copy's rest pose by itself among
+ *    'idle_stand_normal', 'idle_stand_guard', 'idle_stand_timid' (and 'idle_stand_relax'); the owner's pick was refused twice -
+ *    the starter is on the refuse list (3 above) and the road's name filter refuses the 'idle' prefix. Now, exactly like 3, only
+ *    these pass: a state from the idle chooser's OWN code (not the guard-stance chooser's, not any other refuse-list function's),
+ *    whose name starts 'idle_stand_', of an owner standing still (the road's own rule) that is the player's own faction (1: a
+ *    player's character, never one of the ~400 NPCs a game owns - their rest poses stay each game's own, as before), whose combat
+ *    mode reads OFF, that does not sneak and is not carried (each unread value refuses). The road's settle (poselayer kSettleMs)
+ *    still runs after, and the road sends only a change: a switch from one rest pose to another ends the old one at once and sends
+ *    the new one once it held kSettleMs (a blip shorter than that sends nothing), never a STATE per frame. Every other
+ *    'idle...' name ('sitting idle', 'idle_sit...'), the walk / run blends, carry, aim and bed states stay refused as before.
+ *    COPY SIDE (IdleStandLeave): the copy plays the pose through its action slot, held (PoseHoldsCopy stops its movement drive);
+ *    the owner's move ends the pose at once (its next STATE carries no pose), but STATE is unordered and unreliable. A rest pose
+ *    the copy already plays is therefore let go as soon as the copy stands more than kIdleStandLeaveDist from its owner's latest
+ *    streamed spot (the owner walked on and its end word is lost or late): the action stops and the movement drive walks it again;
+ *    the owner's pose end of a rest pose also goes on the reliable channel.
  */
 #ifndef SW_COMMON_ANIMPARITY_H
 #define SW_COMMON_ANIMPARITY_H
@@ -137,6 +155,54 @@ inline int HandsKind(int read, const void* hand, const void* fists)
 inline int BareInFight(int ownerHas, int copyCombat, int handsKind)
 {
     return (ownerHas == 0 && copyCombat == 1 && handsKind == kHandsEmpty) ? 1 : 0;
+}
+
+/* ---- 5. a standing rest pose of the idle chooser, sent as a pose (G25) ----------------------------------------------------- */
+
+const float kIdleStandLeaveDist = 4.0f;   /* copy: an applied rest pose lets go past this (horizontal, from the owner's streamed spot;
+                                             the pose is taken within 1.6 - spawn.cpp kPoseApproachDist) */
+
+/* 1 the name is a standing rest pose: 'idle_stand_' (any case) and at least one more character; longer than kNameMax is not */
+inline int IdleStandName(const char* name)
+{
+    if (name == 0) return 0;
+    const char* const head = "idle_stand_";
+    const unsigned int headLen = 11;
+    unsigned int n = 0;
+    while (n < kNameMax && name[n] != 0) ++n;
+    if (name[n] != 0) return 0;   /* longer than kNameMax */
+    if (n <= headLen) return 0;   /* 'idle_stand_' alone, or shorter */
+    for (unsigned int i = 0; i < headLen; ++i)
+    {
+        const char ch = name[i];
+        const char lo = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+        if (lo != head[i]) return 0;
+    }
+    return 1;
+}
+
+/* 1 a layer state's starter is the idle chooser itself: a refuse-list note whose return address lies in the idle chooser's code
+   pieces only (idle[0..nIdle), image addresses - spawn.cpp g_layerStanceRanges[0..g_layerIdleRangeCount)) */
+inline int IdleStarted(int kind, unsigned int startRva, unsigned long long imageBegin, const poselayer::Range* idle, int nIdle)
+{
+    return StanceStarted(kind, startRva, imageBegin, idle, nIdle);
+}
+
+/* 1 the refused layer state is sent as a pose after all: the idle chooser's rest pose of an owner that is a player's character
+   (ownerPlayer 1), whose combat mode reads off (ownerCombat 0), that does not sneak (ownerSneak 0) and is not carried
+   (ownerCarried 0); each of those -1 = unread, which refuses. The owner standing still is the road's own test. */
+inline int IdleStandLetThrough(int kind, int fromIdleCode, const char* name, int ownerPlayer, int ownerCombat, int ownerSneak,
+                               int ownerCarried)
+{
+    return (kind == poselayer::kCallerController && fromIdleCode != 0 && IdleStandName(name) != 0 && ownerPlayer == 1
+            && ownerCombat == 0 && ownerSneak == 0 && ownerCarried == 0) ? 1 : 0;
+}
+
+/* copy side: 1 a rest pose the copy plays lets go - the copy stands farther than leaveDist from its owner's latest streamed spot
+   (drift; below 0 = unread, and NaN, keep the pose). Any other action is never let go here. */
+inline int IdleStandLeave(const char* action, float drift, float leaveDist)
+{
+    return (IdleStandName(action) != 0 && drift >= 0.0f && drift > leaveDist) ? 1 : 0;
 }
 
 }   /* namespace animparity */

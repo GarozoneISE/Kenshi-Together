@@ -10271,7 +10271,7 @@ void t_ap_wiring()
     const size_t s0 = sp.find("static int PoseLayerAction(unsigned int uid, const void* c, int* busy, char* act, int* looped, unsigned int* startRva, int* startKind)");
     const size_t s1 = sp.find("animparity::StanceStarted(kind, rv, g_layerImageBegin, g_layerStanceRanges, g_layerStanceRangeCount) != 0", s0 == std::string::npos ? 0 : s0);
     const size_t s2 = sp.find("animparity::StanceLetThrough(kind, 1, name, CombatModeOnPod(c)) != 0", s1 == std::string::npos ? 0 : s1);
-    const size_t s3 = sp.find("if (!poselayer::LayerStartSendable(kind) && !stanceSent)", s2 == std::string::npos ? 0 : s2);
+    const size_t s3 = sp.find("if (!poselayer::LayerStartSendable(kind) && !stanceSent", s2 == std::string::npos ? 0 : s2);   /* G25 added '&& !idleSent' after it */
     const size_t s4 = sp.find("poselayer::CandStep(&it->second, name, ::GetTickCount(), poselayer::kSettleMs)", s3 == std::string::npos ? 0 : s3);
     if (s0 == std::string::npos || s1 == std::string::npos || s2 == std::string::npos || s3 == std::string::npos || s4 == std::string::npos)
         Fail("ap3 wiring: the layer pick does not let a stance chooser's stance through (out of combat) before the settle rule");
@@ -10287,6 +10287,204 @@ void t_ap_wiring()
     if (p0 == std::string::npos || p1 == std::string::npos) Fail("ap4 wiring: the copy probe is not in HandApplyDrain before the fists mapping");
     else if (cb.substr(p0, p1 - p0).find("HdDrawPod") != std::string::npos || cb.substr(p0, p1 - p0).find("HdPutAwayPod") != std::string::npos)
         Fail("ap4 wiring: the copy probe acts on the copy");
+}
+
+/* ---- animparity 5 (G25, 2026-12-08): the idle chooser's standing rest pose of a player's character, sent as a pose ----------- */
+/* Seen in play: the remote player's character, still and unarmed, huddled on its owner's screen and stood arms crossed on the
+   host's; host log "[POSE] layer pick refused 'idle_stand_timid' ... started by controller (refuse list) (caller rva 0x51CA59)". */
+
+void t_ap_idle_stand_name()
+{
+    using namespace animparity;
+    const char* const yes[] = { "idle_stand_normal", "idle_stand_guard", "idle_stand_timid", "idle_stand_relax", "Idle_Stand_Timid", "IDLE_STAND_NORMAL" };
+    for (size_t i = 0; i < sizeof(yes) / sizeof(yes[0]); ++i)
+        if (IdleStandName(yes[i]) != 1) Fail(std::string("ap5: the rest pose '") + yes[i] + "' is not a rest pose by name");
+    /* every other 'idle...' keeps its fate (the name filter's 'idle' prefix), and the other refuse-list names from the logs */
+    const char* const no[] = { "sitting idle", "idle", "idle_stand_", "idle_stand", "idle_sit_chair", "idle stand normal", "idle_standnormal",
+                               "swim idle", "MA idle1", "stand 1 sword", "guard 1h", "walk upper", "walk upper sword", "jog upper",
+                               "carry me", "medic", "aimH", "sitting chair", "x_idle_stand_normal", "" };
+    for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); ++i)
+        if (IdleStandName(no[i]) != 0) Fail(std::string("ap5: '") + no[i] + "' is taken for a rest pose");
+    if (IdleStandName(0) != 0) Fail("ap5: a null name is a rest pose");
+    std::string longName = "idle_stand_" + std::string(poselayer::kStrMax, 'a');
+    if (IdleStandName(longName.c_str()) != 0) Fail("ap5: a name longer than the pose wire takes is a rest pose");
+    std::string edge = "idle_stand_" + std::string(poselayer::kStrMax - 11, 'a');
+    if (IdleStandName(edge.c_str()) != 1) Fail("ap5: a rest pose name exactly as long as the pose wire takes is refused");
+    /* the earlier stance rule is untouched: a rest pose is still no stance */
+    if (StanceName("idle_stand_timid") != 0) Fail("ap5: a rest pose became a stance (animparity 3 changed)");
+}
+
+void t_ap_idle_stand_let_through()
+{
+    using namespace poselayer;
+    using namespace animparity;
+    const unsigned long long img = 0x140000000ull;
+    Range chooser[2];
+    chooser[0].begin = img + 0x51C920; chooser[0].end = img + 0x51CA80;   /* the idle chooser (1.0.65): g_layerStanceRanges[0..g_layerIdleRangeCount) */
+    chooser[1].begin = img + 0x51CFF0; chooser[1].end = img + 0x51D3E0;   /* the guard-stance chooser: after it in the same array, never the idle's */
+    const int nIdle = 1;
+    /* who started it: the idle chooser's own code only */
+    if (IdleStarted(kCallerController, 0x51CA59, img, chooser, nIdle) != 1) Fail("ap5: the idle chooser's call (0x51CA59) is not the idle chooser's");
+    if (IdleStarted(kCallerController, 0x51D244, img, chooser, nIdle) != 0) Fail("ap5: the guard-stance chooser's call (0x51D244) is taken for the idle chooser's");
+    if (IdleStarted(kCallerController, 0x51CF54, img, chooser, nIdle) != 0) Fail("ap5: the walk / run blend's call (0x51CF54) is taken for the idle chooser's");
+    if (IdleStarted(kCallerController, 0x51CAFD, img, chooser, nIdle) != 0) Fail("ap5: the paired partner's call ('carry me', 0x51CAFD) is taken for the idle chooser's");
+    if (IdleStarted(kCallerController, 0x51DEDE, img, chooser, nIdle) != 0) Fail("ap5: the held-slot replay's call (0x51DEDE) is taken for the idle chooser's");
+    if (IdleStarted(kCallerTask, 0x51CA59, img, chooser, nIdle) != 0) Fail("ap5: a task's note is the idle chooser's");
+    if (IdleStarted(kCallerNone, 0x51CA59, img, chooser, nIdle) != 0) Fail("ap5: a state with no start note is the idle chooser's");
+    if (IdleStarted(kCallerController, 0, img, chooser, nIdle) != 0) Fail("ap5: a note with no return address is the idle chooser's");
+    if (IdleStarted(kCallerController, 0x51CA59, img, chooser, 0) != 0) Fail("ap5: no idle chooser code found still lets a rest pose through");
+    /* positives: the three rest poses of the log (and relax) - idle chooser, a player's character, combat off, not sneaking, not carried */
+    const char* const rest[] = { "idle_stand_normal", "idle_stand_guard", "idle_stand_timid", "idle_stand_relax" };
+    for (size_t i = 0; i < sizeof(rest) / sizeof(rest[0]); ++i)
+        if (IdleStandLetThrough(kCallerController, 1, rest[i], 1, 0, 0, 0) != 1)
+            Fail(std::string("ap5: '") + rest[i] + "' of a still player's character out of combat is not sent");
+    /* negatives: each condition alone refuses */
+    if (IdleStandLetThrough(kCallerController, 1, "idle_stand_timid", 1, 1, 0, 0) != 0) Fail("ap5: a rest pose is sent while the owner's combat mode is on");
+    if (IdleStandLetThrough(kCallerController, 1, "idle_stand_timid", 1, -1, 0, 0) != 0) Fail("ap5: a rest pose is sent while the owner's combat mode is unread");
+    if (IdleStandLetThrough(kCallerController, 1, "idle_stand_timid", 1, 0, 1, 0) != 0) Fail("ap5: a rest pose is sent while the owner sneaks");
+    if (IdleStandLetThrough(kCallerController, 1, "idle_stand_timid", 1, 0, -1, 0) != 0) Fail("ap5: a rest pose is sent while the owner's stealth byte is unread");
+    if (IdleStandLetThrough(kCallerController, 1, "idle_stand_timid", 1, 0, 0, 1) != 0) Fail("ap5: a rest pose is sent while the owner is carried");
+    if (IdleStandLetThrough(kCallerController, 1, "idle_stand_timid", 1, 0, 0, -1) != 0) Fail("ap5: a rest pose is sent while the owner's carried byte is unread");
+    if (IdleStandLetThrough(kCallerController, 1, "idle_stand_timid", 0, 0, 0, 0) != 0) Fail("ap5: an NPC's rest pose is sent (only a player's character)");
+    if (IdleStandLetThrough(kCallerController, 1, "idle_stand_timid", -1, 0, 0, 0) != 0) Fail("ap5: a rest pose is sent while the owner's faction is unread");
+    if (IdleStandLetThrough(kCallerController, 0, "idle_stand_timid", 1, 0, 0, 0) != 0) Fail("ap5: a rest pose from another refuse-list function is sent");
+    if (IdleStandLetThrough(kCallerNone, 1, "idle_stand_timid", 1, 0, 0, 0) != 0) Fail("ap5: a rest pose with no start note is sent");
+    if (IdleStandLetThrough(kCallerTask, 1, "idle_stand_timid", 1, 0, 0, 0) != 0) Fail("ap5: a task's note goes through the refuse-list exception");
+    if (IdleStandLetThrough(kCallerController, 1, "sitting idle", 1, 0, 0, 0) != 0) Fail("ap5: 'sitting idle' changed fate");
+    if (IdleStandLetThrough(kCallerController, 1, "walk upper", 1, 0, 0, 0) != 0) Fail("ap5: the walk blend 'walk upper' is sent");
+    if (IdleStandLetThrough(kCallerController, 1, "jog upper", 1, 0, 0, 0) != 0) Fail("ap5: the jog blend 'jog upper' is sent");
+    if (IdleStandLetThrough(kCallerController, 1, "carry me", 1, 0, 0, 0) != 0) Fail("ap5: 'carry me' is sent");
+    if (IdleStandLetThrough(kCallerController, 1, "aimH", 1, 0, 0, 0) != 0) Fail("ap5: the aim is sent");
+    if (IdleStandLetThrough(kCallerController, 1, "stand 1 sword", 1, 0, 0, 0) != 0) Fail("ap5: a stance goes through the rest-pose rule (it has its own, 3)");
+    /* the earlier rules are untouched */
+    if (StanceLetThrough(kCallerController, 1, "idle_stand_normal", 0) != 0) Fail("ap5: animparity 3 now sends a rest pose");
+    if (LayerStartSendable(kCallerController) != 0 || LayerStartSendable(kCallerNone) != 0 || LayerStartSendable(kCallerTask) != 1)
+        Fail("ap5: poselayer's own refuse rule changed");
+}
+
+/* the owner's frames as the road sees them (PoseWatchTick -> PoseLayerAction -> CandStep -> send on a change): a model of the
+   road's order with the real rules, so the settle and 'only a change is sent' are checked for rest poses; moving = speed at or
+   above the road's still limit (the layer pick is then not read at all and the pose ends) */
+struct ApIdleFrame { unsigned int t; const char* pick; int moving; int combat; };
+static int ApIdleRoad(const ApIdleFrame* f, int n, std::string* sentLog)
+{
+    poselayer::Cand cand;
+    poselayer::CandClear(&cand);
+    std::string was;
+    int sends = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        std::string now;
+        if (!f[i].moving)
+        {
+            const int let = animparity::IdleStandLetThrough(poselayer::kCallerController, 1, f[i].pick, 1, f[i].combat, 0, 0);
+            if (let != 0 && poselayer::CandStep(&cand, f[i].pick, f[i].t, poselayer::kSettleMs) == 1) now = cand.name;
+            else if (let == 0) poselayer::CandClear(&cand);
+        }
+        else poselayer::CandClear(&cand);
+        if (now != was) { ++sends; *sentLog += "[" + now + "]"; was = now; }
+    }
+    return sends;
+}
+
+void t_ap_idle_stand_settle()
+{
+    /* 10 s of 'idle_stand_normal' at 60 frames a second: one send, after the settle */
+    std::vector<ApIdleFrame> f;
+    for (unsigned int t = 0; t < 10000; t += 16) { ApIdleFrame x = { t, "idle_stand_normal", 0, 0 }; f.push_back(x); }
+    std::string log;
+    if (ApIdleRoad(&f[0], (int)f.size(), &log) != 1 || log != "[idle_stand_normal]") Fail("ap5 settle: a held rest pose is not sent exactly once (" + log + ")");
+    /* the pose is not sent before kSettleMs */
+    f.clear(); log.clear();
+    for (unsigned int t = 0; t < poselayer::kSettleMs - 20; t += 16) { ApIdleFrame x = { t, "idle_stand_normal", 0, 0 }; f.push_back(x); }
+    if (ApIdleRoad(&f[0], (int)f.size(), &log) != 0) Fail("ap5 settle: a rest pose is sent before the settle (" + log + ")");
+    /* normal -> timid: one more send, only after timid itself held kSettleMs; a 100 ms blip of 'guard' between sends nothing */
+    f.clear(); log.clear();
+    unsigned int t = 0;
+    for (; t < 2000; t += 16) { ApIdleFrame x = { t, "idle_stand_normal", 0, 0 }; f.push_back(x); }
+    for (; t < 2100; t += 16) { ApIdleFrame x = { t, "idle_stand_guard", 0, 0 }; f.push_back(x); }
+    for (; t < 5000; t += 16) { ApIdleFrame x = { t, "idle_stand_timid", 0, 0 }; f.push_back(x); }
+    const int sends = ApIdleRoad(&f[0], (int)f.size(), &log);
+    /* the road's settle as for every layer pose: the change ends the old pose at once, the new one follows once it held kSettleMs */
+    if (log != "[idle_stand_normal][][idle_stand_timid]") Fail("ap5 settle: normal -> guard blip -> timid did not settle to timid (" + log + ")");
+    if (log.find("guard") != std::string::npos) Fail("ap5 settle: a 100 ms rest-pose blip was sent");
+    if (sends != 3) Fail("ap5 settle: a rest pose change sent more than its own end and start");
+    /* the owner walks off: the pose ends at once (one send of 'nothing'); combat mode on ends it too */
+    f.clear(); log.clear();
+    t = 0;
+    for (; t < 1000; t += 16) { ApIdleFrame x = { t, "idle_stand_timid", 0, 0 }; f.push_back(x); }
+    { ApIdleFrame x = { t, "idle_stand_timid", 1, 0 }; f.push_back(x); t += 16; }
+    for (; t < 2000; t += 16) { ApIdleFrame x = { t, "walk upper", 1, 0 }; f.push_back(x); }
+    if (ApIdleRoad(&f[0], (int)f.size(), &log) != 2 || log != "[idle_stand_timid][]") Fail("ap5 settle: the owner's move does not end the rest pose at once (" + log + ")");
+    f.clear(); log.clear();
+    t = 0;
+    for (; t < 1000; t += 16) { ApIdleFrame x = { t, "idle_stand_guard", 0, 0 }; f.push_back(x); }
+    for (; t < 2000; t += 16) { ApIdleFrame x = { t, "idle_stand_guard", 0, 1 }; f.push_back(x); }
+    if (ApIdleRoad(&f[0], (int)f.size(), &log) != 2 || log != "[idle_stand_guard][]") Fail("ap5 settle: combat mode on does not end the rest pose (" + log + ")");
+}
+
+void t_ap_idle_stand_leave()
+{
+    using namespace animparity;
+    /* the copy plays the owner's rest pose; the owner walks on and its end word is lost: the copy lets go past the distance */
+    if (IdleStandLeave("idle_stand_timid", kIdleStandLeaveDist + 0.5f, kIdleStandLeaveDist) != 1) Fail("ap5 leave: a copy far from its owner's spot keeps the rest pose");
+    if (IdleStandLeave("idle_stand_normal", 60.0f, kIdleStandLeaveDist) != 1) Fail("ap5 leave: a copy 60 u behind keeps the rest pose");
+    if (IdleStandLeave("idle_stand_timid", 1.0f, kIdleStandLeaveDist) != 0) Fail("ap5 leave: a copy at its owner's spot lets go");
+    if (IdleStandLeave("idle_stand_timid", kIdleStandLeaveDist, kIdleStandLeaveDist) != 0) Fail("ap5 leave: the limit itself lets go");
+    if (IdleStandLeave("idle_stand_timid", -1.0f, kIdleStandLeaveDist) != 0) Fail("ap5 leave: an unread drift lets go");
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    if (IdleStandLeave("idle_stand_timid", nan, kIdleStandLeaveDist) != 0) Fail("ap5 leave: a NaN drift lets go");
+    /* every other pose is untouched by this rule (seats, work, stances keep the road's rules) */
+    if (IdleStandLeave("stand 1 sword", 60.0f, kIdleStandLeaveDist) != 0) Fail("ap5 leave: a stance pose lets go by this rule");
+    if (IdleStandLeave("medic", 60.0f, kIdleStandLeaveDist) != 0) Fail("ap5 leave: a work pose lets go by this rule");
+    if (IdleStandLeave("sitting idle", 60.0f, kIdleStandLeaveDist) != 0) Fail("ap5 leave: 'sitting idle' lets go by this rule");
+    /* hysteresis: the pose is taken within the approach distance (1.6) and let go only well past it */
+    if (!(kIdleStandLeaveDist > 1.6f * 2.0f)) Fail("ap5 leave: the let-go distance is not well past the approach distance (1.6)");
+}
+
+void t_ap_idle_wiring()
+{
+    const std::string sp = T313ReadFile("../coop-plugin/spawn.cpp");
+    if (sp.empty()) { Fail("ap5 wiring: spawn.cpp not read"); return; }
+    /* owner: the rest-pose let-through inside the layer pick, before its refuse branch and before the settle */
+    const size_t s0 = sp.find("static int PoseLayerAction(unsigned int uid, const void* c, int* busy, char* act, int* looped, unsigned int* startRva, int* startKind)");
+    const size_t s1 = sp.find("animparity::IdleStarted(kind, rv, g_layerImageBegin, g_layerStanceRanges, g_layerIdleRangeCount) != 0", s0 == std::string::npos ? 0 : s0);
+    const size_t s2 = sp.find("animparity::IdleStandLetThrough(kind, 1, name, idlePlayer, CombatModeOnPod(c), SneakRead(c), PoseCarriedRead(c)) != 0", s1 == std::string::npos ? 0 : s1);
+    const size_t s3 = sp.find("if (!poselayer::LayerStartSendable(kind) && !stanceSent && !idleSent)", s2 == std::string::npos ? 0 : s2);
+    const size_t s4 = sp.find("poselayer::CandStep(&it->second, name, ::GetTickCount(), poselayer::kSettleMs)", s3 == std::string::npos ? 0 : s3);
+    if (s0 == std::string::npos || s1 == std::string::npos || s2 == std::string::npos || s3 == std::string::npos || s4 == std::string::npos)
+        Fail("ap5 wiring: the layer pick does not let the idle chooser's rest pose through (player, out of combat, not sneaking, not carried) before the settle rule");
+    if (sp.find("const int idlePlayer = idleStand ? IsPlayerFactionPod((::Character*)c) : 0;") == std::string::npos)
+        Fail("ap5 wiring: the rest pose is not limited to a player's character");
+    /* the idle chooser's own code pieces: the first of the stance ranges, counted before the guard-stance chooser's are added */
+    const size_t i0 = sp.find("if (sp0 > 0) g_layerStanceRangeCount = sp0;");
+    const size_t i1 = sp.find("g_layerIdleRangeCount = g_layerStanceRangeCount;", i0 == std::string::npos ? 0 : i0);
+    const size_t i2 = sp.find("const unsigned int idleStance = ctl[5 + kLayerStanceIdleStance];", i1 == std::string::npos ? 0 : i1);
+    if (i0 == std::string::npos || i1 == std::string::npos || i2 == std::string::npos || i2 - i0 > 400)
+        Fail("ap5 wiring: the idle chooser's code pieces are not counted apart at install");
+    /* the road: the layer pick only for a still owner; the 'idle' prefix skipped for the let-through only; the end on the reliable channel */
+    const size_t w0 = sp.find("void PoseWatchTick()");
+    const size_t w1 = sp.find("if (ins == 0 && act[0] == 0 && actLong == 0 && speed < kPoseOwnerStillSpeed)", w0 == std::string::npos ? 0 : w0);
+    const size_t w2 = sp.find("fromLayer = PoseLayerAction(uid, c, &layerBusy, act, &looped, &layerStartRva, &layerStartKind) == 1;", w1 == std::string::npos ? 0 : w1);
+    const size_t w3 = sp.find("else { g_poseLayerCand.erase(uid); g_poseLayerNotAllowedLast.erase(uid); }", w2 == std::string::npos ? 0 : w2);
+    if (w0 == std::string::npos || w1 == std::string::npos || w2 == std::string::npos || w3 == std::string::npos || w2 - w1 > 200)
+        Fail("ap5 wiring: the layer pick is no longer read only for a still owner (a moving owner's pick is not forgotten)");
+    const size_t w4 = sp.find("const bool idleFree = fromLayer && layerStartKind == poselayer::kCallerController && animparity::IdleStandName(act) != 0", w0 == std::string::npos ? 0 : w0);
+    const size_t w5 = sp.find("(!nameFree && PoseActionExcluded(idleFree ? act + 4 : act))", w4 == std::string::npos ? 0 : w4);
+    if (w4 == std::string::npos || w5 == std::string::npos) Fail("ap5 wiring: the name filter does not skip only the 'idle' prefix of a let-through rest pose");
+    const size_t w6 = sp.find("const bool pushed = idleEnd ? StatePushReliable(uid) : StatePush(uid);", w0 == std::string::npos ? 0 : w0);
+    if (w6 == std::string::npos || sp.find("const bool idleEnd = was.kind == coopstate::kPoseAction && animparity::IdleStandName(was.action) != 0 && pw.kind == coopstate::kPoseNone;") == std::string::npos)
+        Fail("ap5 wiring: the end of a rest pose is not pushed on the reliable channel");
+    /* copy: the let-go before the walk-there gate */
+    const size_t a0 = sp.find("void PoseApplyTick()");
+    const size_t a1 = sp.find("animparity::IdleStandLeave(w.action.c_str(), PuppetWindowDriftNow(uid), animparity::kIdleStandLeaveDist) != 0", a0 == std::string::npos ? 0 : a0);
+    const size_t a2 = sp.find("w.applied = 0; w.held = false; w.afterUpdate = false; w.playedBefore = false;", a1 == std::string::npos ? 0 : a1);
+    const size_t a3 = sp.find("// POSE-b item 2: an action pose is taken only once the copy stands within kPoseApproachDist", a2 == std::string::npos ? 0 : a2);
+    if (a0 == std::string::npos || a1 == std::string::npos || a2 == std::string::npos || a3 == std::string::npos || a3 - a1 > 900)
+        Fail("ap5 wiring: the copy does not let a rest pose go before the walk-there gate when it stands far from its owner");
+    /* the counters on the pose road's REPORT token */
+    if (sp.find("\" poseIdle[letThrough,heldBack,endReliable,left]=\" + S(g_poseIdleLetThrough)") == std::string::npos)
+        Fail("ap5 wiring: the rest-pose counters are not on the pose road's REPORT token");
 }
 }   /* namespace suite */
 

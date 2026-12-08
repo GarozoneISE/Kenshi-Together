@@ -34,7 +34,9 @@
       kRefuseDerived* and the bed entry RefuseBedStart); its state, or no note (the hook off, a state started before it, a note pushed out), refuses. Any other
       game code (an unlisted task, a mod's task) is allowed and counted (spawn.cpp poseLayerAllowedUnknown).
 
-   The road's own rules still decide afterwards, as for +0x210: the excluded names, the 'idle' prefix, the moving owner. */
+   The road's own rules still decide afterwards, as for +0x210: the excluded names, the 'idle' prefix, the moving owner.
+   Two refuse-list exceptions live in animparity.h: 3, a stance chooser's weapon stance, and 5 (G25), the idle chooser's own
+   'idle_stand_*' rest pose of a player's character (which then skips the 'idle' prefix only). */
 
 #if defined(_MSC_VER)
 extern "C" long _InterlockedCompareExchange(long volatile* Destination, long Exchange, long Comparand);

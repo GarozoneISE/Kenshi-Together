@@ -2143,6 +2143,11 @@ void t_ap_stance_name();       /* animparity 3: the stance names let through, an
 void t_ap_stance_let_through();   /* animparity 3: only a stance chooser's state, out of combat; tasks, other controllers, no note unchanged */
 void t_ap_hands_probe();       /* animparity 4 (probe): nothing / fists / item, and the one probe case */
 void t_ap_wiring();            /* animparity 1-4: spawn.cpp / medical.cpp / combat.cpp source text */
+void t_ap_idle_stand_name();   /* animparity 5 (G25): 'idle_stand_*' names only; 'sitting idle' and every other refuse-list name kept out */
+void t_ap_idle_stand_let_through();   /* animparity 5 (G25): the idle chooser's own rest pose of a still player's character out of combat, not sneaking, not carried */
+void t_ap_idle_stand_settle();   /* animparity 5 (G25): the road's settle and send-on-change for rest poses; a move or combat ends it at once */
+void t_ap_idle_stand_leave();   /* animparity 5 (G25): the copy lets a rest pose go when it stands far from its owner's streamed spot */
+void t_ap_idle_wiring();       /* animparity 5 (G25): spawn.cpp source text (layer pick, install, road, copy, REPORT) */
 void t_gz_power_copy_area();       /* gz-power: a teammate's outdoor copy the owner's towns gave none - the town whose area holds its spot (gzpower.h) */
 void t_gz_power_nowhere_repair();   /* gz-power: an existing copy in 'Nowhere' whose record names no town - moved, once per generation and load */
 void t_gz_power_frozen_diag();      /* gz-power: the frozen diagnostic is not said for a piece off the power network with no stocks */

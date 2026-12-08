@@ -55932,6 +55932,11 @@ const TestRow kTests[] =
     , { "ap_stance_let_through", t_ap_stance_let_through }   /* animparity 3: a stance chooser's stance of an owner out of combat */
     , { "ap_hands_probe", t_ap_hands_probe }   /* animparity 4 (probe): an unarmed owner's copy in combat - fists or nothing */
     , { "ap_wiring", t_ap_wiring }   /* animparity 1-4: the plugin's wiring */
+    , { "ap_idle_stand_name", t_ap_idle_stand_name }   /* animparity 5 (G25): rest pose names */
+    , { "ap_idle_stand_let_through", t_ap_idle_stand_let_through }   /* animparity 5 (G25): the idle chooser's rest pose of a player's character */
+    , { "ap_idle_stand_settle", t_ap_idle_stand_settle }   /* animparity 5 (G25): settle and send-on-change */
+    , { "ap_idle_stand_leave", t_ap_idle_stand_leave }   /* animparity 5 (G25): the copy lets go when far from its owner */
+    , { "ap_idle_wiring", t_ap_idle_wiring }   /* animparity 5 (G25): the plugin's wiring */
     , { "gz_power_copy_area", t_gz_power_copy_area }   /* gz-power: a teammate's outdoor copy in the town whose area holds its spot, not 'Nowhere' */
     , { "gz_power_nowhere_repair", t_gz_power_nowhere_repair }   /* gz-power: an existing copy in 'Nowhere' moved by the record look */
     , { "gz_power_frozen_diag", t_gz_power_frozen_diag }   /* gz-power: no frozen line for a bed or a basket */
