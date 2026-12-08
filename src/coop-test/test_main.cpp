@@ -55987,6 +55987,11 @@ const TestRow kTests[] =
     , { "lotb_bench_d6_double_not_loss", t_lotb_bench_d6_double_not_loss }   /* G8: D6 - a counted double, never a loss */
     , { "lotb_bench_known_revoke_lost", t_lotb_bench_known_revoke_lost }   /* G8 KNOWN: a lost REVOKE leaves an uncounted double */
     , { "lotb_bench_sweep", t_lotb_bench_sweep }   /* G8: 450 seeded runs - never a loss, every double named */
+    , { "lotb_givecount_rules", t_lotb_givecount_rules }   /* G21: a give asks the units its object holds; a give no gesture explains is refused */
+    , { "lotb_pack_dump_merge", t_lotb_pack_dump_merge }   /* G21: five takes into a pack, the engine merges three in the dump - total kept */
+    , { "lotb_pack_dump_second", t_lotb_pack_dump_second }   /* G21: the second dump (662 / 663) - both units reach the box */
+    , { "lotb_pack_merge_own", t_lotb_pack_merge_own }   /* G21: a merge inside our own pack is never a give */
+    , { "lotb_givecount_wiring", t_lotb_givecount_wiring }   /* G21: items.cpp runs those rules (drain, ItCrossTransfer, ItShowStart) */
     , { "lota_incident_rules", t_lota_incident_rules }   /* G16: which lines are proof lines; an Error line always */
     , { "lota_incident_survives_cut", t_lota_incident_survives_cut }   /* G16: a proof line cut from the mod log is in the incident log */
     , { "lota_incident_ceiling", t_lota_incident_ceiling }   /* G16: the incident log is never cut in its middle */

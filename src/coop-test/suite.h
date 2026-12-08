@@ -2200,6 +2200,11 @@ void t_lotb_bench_sees_the_defect();
 void t_lotb_bench_d6_double_not_loss();
 void t_lotb_bench_known_revoke_lost();
 void t_lotb_bench_sweep();
+void t_lotb_givecount_rules();   /* cause-sac (G21): src/common/givecount.h */
+void t_lotb_pack_dump_merge();
+void t_lotb_pack_dump_second();
+void t_lotb_pack_merge_own();
+void t_lotb_givecount_wiring();
 /* suite_part_lotA.cpp (lot A, 2026-12-08 audit: a log that keeps the proof, guards G16 to G19) */
 void t_lota_incident_rules();
 void t_lota_incident_survives_cut();

@@ -27,6 +27,8 @@
 #include <string>
 #include "suite.h"
 #include "../common/gzpacktake.h"
+#include "../common/rcgive.h"      /* cause-sac (G21): the drain's pairing rules the pack-dump scenario runs */
+#include "../common/givecount.h"   /* cause-sac (G21): the give's count and the no-gesture verdict */
 
 namespace suite {
 namespace {
@@ -718,6 +720,206 @@ void t_lotb_bench_sweep()
             if (!why.empty()) { ++bad; Fail(std::string("lotb sweep ") + (hard ? "hard" : "gentle") + " seed " + I(seed) + ": " + why); }
         }
     }
+}
+
+/* ======== cause-sac (G21, 2026-12-08, src/common/givecount.h): THE PACK DUMP ========
+   Five single meat taken into Rin's worn pack (the bench above carries them), then, with no click, Kenshi's own storing moves them back
+   into the friend's food box: 606 filed in an empty square, 607 to 609 merged onto it by the engine's addItem (the record's stack holds
+   4), 610 in a square of its own. The model below is this file's reading of items.cpp's drain (the pointer pairing, the T-932 let-go,
+   the net, the s_giveOurs count) and of ItCrossTransfer / ItShowStart / ApplyItemConfirm for a whole-object give - a model, said as
+   such. mode 0: the drain as fixed; mode 1: the drain of 2026-12-08 (asked = the REMOVE's count, the whole object into escrow). */
+namespace {
+
+struct DCh { int side; unsigned long long obj, rel; int op, quantity, qtyBefore, inPack; };
+DCh Dc(int side, unsigned long long obj, int op, int quantity, int qtyBefore, unsigned long long rel, int inPack)
+{
+    DCh c; c.side = side; c.obj = obj; c.rel = rel; c.op = op; c.quantity = quantity; c.qtyBefore = qtyBefore; c.inPack = inPack; return c;
+}
+struct DumpOut { int ourLeft, boxGot, gives, refused, netTook, letGo, lost; std::vector<int> asked; };
+
+/* hasCur, curType, isJob, isOwn, targetsDest: the giver's current goal as ItCrossTransfer reads it (givecount::NoGestureGive). lost: the
+   units every REMOVE of ours took out of the giver this pass. */
+DumpOut RunDump(const std::vector<DCh>& c, int mode, int hasCur, int curType, int isJob, int isOwn, int targetsDest)
+{
+    DumpOut o; o.ourLeft = 0; o.boxGot = 0; o.gives = 0; o.refused = 0; o.netTook = 0; o.letGo = 0; o.lost = 0;
+    const int n = (int)c.size();
+    /* the net (ItRcNetPass): one group of the record; a pack's changes are never the net's */
+    std::vector<rcgive::NetChange> nc;
+    for (int i = 0; i < n; ++i)
+    {
+        rcgive::NetChange x; x.side = c[i].side; x.container = c[i].side; x.obj = c[i].obj; x.rel = c[i].rel; x.op = c[i].op;
+        x.quantity = c[i].quantity; x.qtyBefore = c[i].qtyBefore; x.inPack = c[i].inPack;
+        nc.push_back(x);
+    }
+    rcgive::NetPlan pl;
+    std::vector<int> part(n > 0 ? n : 1, -1);
+    if (n > 0 && (rcgive::NetDecide(&nc[0], n, 32, &pl) == rcgive::kNetPair || rcgive::NetSplitGive(&nc[0], n, 32, &part[0]) >= 2)) o.netTook = 1;
+    /* the pointer pairing: a REMOVE of ours and a later ADD of theirs carrying the same object */
+    std::vector<int> pair(n, -1), used(n, 0);
+    for (int i = 0; i < n; ++i)
+    {
+        if (c[i].op != 1 || c[i].side != rcgive::kSideOurs) continue;
+        for (int j = i + 1; j < n; ++j)
+            if (used[j] == 0 && c[j].op == 0 && c[j].obj == c[i].obj && c[j].side == rcgive::kSideTheirs) { pair[i] = j; used[j] = 1; break; }
+    }
+    /* the units the giver loses: every REMOVE of ours */
+    for (int i = 0; i < n; ++i) if (c[i].side == rcgive::kSideOurs && c[i].op == 1) o.lost += c[i].quantity;
+    for (int i = 0; i < n; ++i)
+    {
+        if (pair[i] < 0) continue;
+        /* the s_giveOurs count, and the let-go's own count (never in a pack) */
+        int oursMerged = 0, others = 0;
+        for (int k = 0; k < n; ++k)
+        {
+            if (c[k].op != 2 || c[k].obj != c[i].obj || c[k].side != rcgive::kSideTheirs) continue;
+            for (int k2 = 0; k2 < n; ++k2)
+            {
+                if (k2 == i || c[k2].side != rcgive::kSideOurs || pair[k2] >= 0) continue;
+                if (rcgive::LetGoOtherRise(c[k].op, 1, c[k].rel, c[i].obj, c[k2].op, c[k2].obj, c[k2].rel) == 0) continue;
+                oursMerged += givecount::RiseUnits(c[k].quantity, c[k].qtyBefore, rcgive::NetLoss(c[k2].op, c[k2].quantity, c[k2].qtyBefore));
+                ++others;
+                break;
+            }
+        }
+        if (c[i].inPack == 0 && rcgive::GiveLetGoForOthers(1, 1, others) != 0) { ++o.letGo; continue; }   /* the net's (not modelled here) */
+        /* the put-back object's count: its last count in their box */
+        int live = 0;
+        for (int k = 0; k < n; ++k) if (c[k].obj == c[i].obj && c[k].side == rcgive::kSideTheirs && (c[k].op == 0 || c[k].op == 2)) live = c[k].quantity;
+        if (mode == 0)
+        {
+            const int v = givecount::NoGestureGive(1, 1, hasCur, curType, isJob, isOwn, targetsDest);
+            if (v == givecount::kNgRefuse) { ++o.refused; o.ourLeft += live; continue; }   /* the put-back stands: all of it back with the giver */
+        }
+        const int asked = (mode == 0) ? givecount::UnitsAtSend(c[i].quantity, live, oursMerged, 0) : c[i].quantity;
+        const int whole = (mode == 0) ? givecount::EscrowWhole(live, asked) : 1;
+        ++o.gives;
+        o.asked.push_back(asked);
+        o.boxGot += asked;                       /* the friend's game builds the asked units */
+        o.ourLeft += (whole != 0) ? 0 : live - asked;   /* whole: the escrow is destroyed; else a yes takes exactly the asked units */
+    }
+    return o;
+}
+/* the ring of 197.78: 606 filed, 607 to 609 merged onto it (rises tied to them), 610 filed apart - all out of a worn pack */
+std::vector<DCh> Dump197(int countBeforeRead)
+{
+    std::vector<DCh> c;
+    c.push_back(Dc(rcgive::kSideOurs, 606, 1, 1, 0, 0, 1)); c.push_back(Dc(rcgive::kSideTheirs, 606, 0, 1, 0, 0, 0));
+    for (int k = 0; k < 3; ++k)
+    {
+        c.push_back(Dc(rcgive::kSideOurs, 607 + k, 1, 1, 0, 0, 1));
+        c.push_back(Dc(rcgive::kSideTheirs, 606, 2, 2 + k, countBeforeRead != 0 ? 1 + k : 0, 607 + k, 0));
+    }
+    c.push_back(Dc(rcgive::kSideOurs, 610, 1, 1, 0, 0, 1)); c.push_back(Dc(rcgive::kSideTheirs, 610, 0, 1, 0, 0, 0));
+    return c;
+}
+
+}   /* namespace */
+
+/* the pure rules */
+void t_lotb_givecount_rules()
+{
+    using namespace givecount;
+    if (RiseUnits(4, 3, 1) != 1 || RiseUnits(4, 0, 1) != 1 || RiseUnits(4, 0, -1) != 0 || RiseUnits(2, 2, 0) != 0) Fail("G21 rules: a rise's units");
+    if (UnitsAtSend(1, 4, 3, 0) != 4) Fail("G21 rules: asked 1, held 4, three of ours merged in - the give asks 4 (the 2026-12-08 meat)");
+    if (UnitsAtSend(1, 4, 3, 1) != 1) Fail("G21 rules: a stack of theirs folded in - the merge rest road asks only our carried units");
+    if (UnitsAtSend(1, 4, 2, 0) != 1 || UnitsAtSend(1, 4, 0, 0) != 1) Fail("G21 rules: a count the merges do not explain is never asked");
+    if (UnitsAtSend(3, 3, 0, 0) != 3 || UnitsAtSend(3, 0, 2, 0) != 3 || UnitsAtSend(2, 1, 0, 0) != 2) Fail("G21 rules: an equal or unread count keeps the asked units");
+    if (EscrowWhole(4, 1) != 0 || EscrowWhole(1, 4) != 0 || EscrowWhole(4, 4) != 1 || EscrowWhole(0, 4) != 1)
+        Fail("G21 rules: only an object holding exactly the asked units goes whole into the escrow (an unread count: today's road)");
+    if (IsStoreTask(242) != 1 || IsStoreTask(26) != 0 || IsStoreTask(0) != 0) Fail("G21 rules: 242 'Se debarrasse de ressources' is the storing goal");
+    if (NoGestureGive(0, 1, 0, 0, 0, 0, 0) != kNgNotJudged || NoGestureGive(1, 0, 0, 0, 0, 0, 0) != kNgNotJudged)
+        Fail("G21 rules: a click, a held drag or a box's give is not judged here");
+    if (NoGestureGive(1, 1, 1, 26, 0, 0, 1) != kNgTarget) Fail("G21 rules: 'Pille(26)->bld 882' (197.78) explains a give into box 882");
+    if (NoGestureGive(1, 1, 1, 242, 0, 0, 0) != kNgStore) Fail("G21 rules: 'Se debarrasse de ressources(242)' orphan (189.039) explains a storing give");
+    if (NoGestureGive(1, 1, 1, 87, 1, 0, 0) != kNgJob || NoGestureGive(1, 1, 1, 87, 0, 1, 0) != kNgOwn) Fail("G21 rules: a held job, an own goal explain it");
+    if (NoGestureGive(1, 1, 0, 0, 0, 0, 0) != kNgRefuse || NoGestureGive(1, 1, 1, 29, 0, 0, 0) != kNgRefuse || NoGestureGive(1, 1, 1, 26, 0, 0, 0) != kNgRefuse)
+        Fail("G21 rules: no goal, a move order, a loot order on another container - refused");
+    if (RefuseRepublish(4, 1, 1) != 1 || RefuseRepublish(1, 1, 0) != 1 || RefuseRepublish(1, 1, 1) != 0) Fail("G21 rules: the giver's square is said again only when it changed");
+    if (SayNth(1) != 1 || SayNth(40) != 1 || SayNth(41) != 0 || SayNth(200) != 1) Fail("G21 rules: the line cap");
+}
+/* THE EXACT SCENARIO, on the two-game bench: five single takes into the pack (the bench), then the dump of 197.78 */
+void t_lotb_pack_dump_merge()
+{
+    BScenario s;
+    s.box = 5; s.pack = 0;
+    for (int k = 0; k < 5; ++k) s.g.push_back(Gest(1000 + 100 * (unsigned int)k, kBTake));
+    Bench b(s);
+    b.Run();
+    BenchCheck("pack dump: the five takes", b, 0, 0);
+    if (b.pack != 5 || b.box != 0) { Fail("G21 pack dump: the five takes did not bring five (pack " + I(b.pack) + ")"); return; }
+    const int before = b.pack + b.box;
+    /* the dump: the net does not take a pack's changes, the let-go never runs in a pack - the pointer road fires (as in the log) */
+    const std::vector<DCh> c = Dump197(1);
+    const DumpOut f = RunDump(c, 0, 1, 26, 0, 0, 1);   /* Rin's goal: Pille(26) on that very box */
+    if (f.netTook != 0 || f.letGo != 0 || f.gives != 2) Fail("G21 pack dump: the road is not the log's (two pointer gives, no net, no let-go)");
+    if (f.asked.size() != 2 || f.asked[0] != 4 || f.asked[1] != 1) Fail("G21 pack dump: the merged stack's give does not ask its 4 units");
+    if (f.lost != before || f.ourLeft + f.boxGot != before) Fail("G21 pack dump: the total is not conserved (" + I(f.ourLeft + f.boxGot) + " of " + I(before) + ")");
+    if (f.boxGot != 5 || f.ourLeft != 0) Fail("G21 pack dump: the box did not get the five units");
+    /* the 2026-12-08 drain: asked 1 and 1, escrows 4 and 1 destroyed - the bench must see three lost */
+    const DumpOut m = RunDump(c, 1, 1, 26, 0, 0, 1);
+    if (m.boxGot != 2 || m.ourLeft != 0 || before - (m.ourLeft + m.boxGot) != 3) Fail("G21 pack dump: the model does not see the three meat lost on 2026-12-08");
+    /* the rises carry no count before them: their units come from the merged objects' own losses - the same */
+    const DumpOut r = RunDump(Dump197(0), 0, 1, 26, 0, 0, 1);
+    if (r.ourLeft + r.boxGot != before) Fail("G21 pack dump: rises with no count before them lose units");
+    /* the merges not tied to our objects at all: the give asks 1, the object stays and a yes takes exactly 1 - conserved */
+    std::vector<DCh> u = Dump197(1);
+    for (size_t i = 0; i < u.size(); ++i) if (u[i].op == 2) u[i].rel = 0;
+    const DumpOut uo = RunDump(u, 0, 1, 26, 0, 0, 1);
+    if (uo.ourLeft + uo.boxGot != before || uo.ourLeft != 3) Fail("G21 pack dump: untied merges - the escrow was not kept to the asked units");
+    /* no goal explains it: refused, everything stays with the giver */
+    const DumpOut z = RunDump(c, 0, 0, 0, 0, 0, 0);
+    if (z.refused != 2 || z.gives != 0 || z.ourLeft != before || z.boxGot != 0) Fail("G21 pack dump: a give with no gesture and no goal was not refused whole");
+}
+/* the second incident (218 to 220.6): two takes, 663 merged onto 662 by addItem, one give - 2 units must reach the box */
+void t_lotb_pack_dump_second()
+{
+    std::vector<DCh> c;
+    c.push_back(Dc(rcgive::kSideOurs, 662, 1, 1, 0, 0, 1)); c.push_back(Dc(rcgive::kSideTheirs, 662, 0, 1, 0, 0, 0));
+    c.push_back(Dc(rcgive::kSideOurs, 663, 1, 1, 0, 0, 1)); c.push_back(Dc(rcgive::kSideTheirs, 662, 2, 2, 1, 663, 0));
+    const DumpOut f = RunDump(c, 0, 1, 242, 0, 0, 0);
+    if (f.gives != 1 || f.boxGot != 2 || f.ourLeft != 0) Fail("G21 second dump: the box did not get both units");
+    const DumpOut m = RunDump(c, 1, 1, 242, 0, 0, 0);
+    if (m.boxGot != 1 || m.ourLeft != 0) Fail("G21 second dump: the model does not see the one meat lost on 2026-12-08");
+}
+/* (a) a stack merge inside our own pack is never a give: every change is ours - no net pair, no pointer pair across the line */
+void t_lotb_pack_merge_own()
+{
+    std::vector<DCh> c;
+    c.push_back(Dc(rcgive::kSideOurs, 607, 1, 1, 0, 0, 1));
+    c.push_back(Dc(rcgive::kSideOurs, 606, 2, 2, 1, 607, 1));
+    const DumpOut f = RunDump(c, 0, 0, 0, 0, 0, 0);
+    if (f.netTook != 0 || f.gives != 0 || f.refused != 0 || f.boxGot != 0) Fail("G21 own merge: a merge inside our pack became a give");
+    rcgive::NetChange nc[2];
+    for (int i = 0; i < 2; ++i)
+    { nc[i].side = c[i].side; nc[i].container = 0; nc[i].obj = c[i].obj; nc[i].rel = c[i].rel; nc[i].op = c[i].op; nc[i].quantity = c[i].quantity; nc[i].qtyBefore = c[i].qtyBefore; nc[i].inPack = 0; }
+    rcgive::NetPlan p;
+    if (rcgive::NetDecide(nc, 2, 32, &p) != rcgive::kNetNone) Fail("G21 own merge: the net judged a merge with no change on the other side");
+}
+
+/* the rules are the ones items.cpp runs: the drain counts our merged units for every pointer give (a pack's too) and marks its two
+   no-click roads; ItCrossTransfer asks UnitsAtSend and judges NoGestureGive; ItShowStart lifts a whole object only by EscrowWhole */
+void t_lotb_givecount_wiring()
+{
+    std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    it.erase(std::remove(it.begin(), it.end(), '\r'), it.end());
+    if (it.empty()) { Fail("G21 wiring: could not read items.cpp"); return; }
+    const size_t ct = it.find("void ItCrossTransfer(int dir, const ItEntry& src");
+    const size_t ss = it.find("void ItShowStart(ItPending* p, int dir");
+    if (ct == std::string::npos || ss == std::string::npos) { Fail("G21 wiring: ItCrossTransfer / ItShowStart not found"); return; }
+    const size_t ctEnd = it.find("\n}\n", ct), ssEnd = it.find("\n}\n", ss);
+    const size_t ua = it.find("givecount::UnitsAtSend(src.quantity", ct), ng = it.find("givecount::NoGestureGive(1, fromChar", ct);
+    const size_t pq = it.find("if (dir != 0 && giveAsk > 0) p->quantity = giveAsk;", ct);
+    const size_t ew = it.find("givecount::EscrowWhole(liveQ, p->quantity)", ss), lift = it.find("void* esc = ItShowLiftPod(srcInv, at, (srcOut != 0) ? 1 : 0);", ss);
+    if (ua == std::string::npos || ua > ctEnd || ng == std::string::npos || ng > ctEnd || pq == std::string::npos || pq > ctEnd || pq < ua)
+        Fail("G21 wiring: ItCrossTransfer does not ask UnitsAtSend's count or judge a give with no gesture");
+    if (ew == std::string::npos || lift == std::string::npos || ew > lift || lift > ssEnd)
+        Fail("G21 wiring: ItShowStart lifts a whole object into the escrow without EscrowWhole first");
+    const size_t go = it.find("static int s_giveOurs[kRing];"), lg = it.find("static int s_letGo[kRing];");
+    if (go == std::string::npos || lg == std::string::npos || go > lg) Fail("G21 wiring: the drain does not count our merged units before the let-go");
+    if (it.find("g_ctOursMerged = (s_mine[k] != 0) ? s_giveOurs[k] : 0;") == std::string::npos
+        || it.find("g_ctNoGesture = (s_mine[k] != 0 && cur.lever == 0) ? 1 : 0;") == std::string::npos
+        || it.find("g_ctNoGesture = (r.net != 0 && r.give != 0) ? 1 : 0;") == std::string::npos)
+        Fail("G21 wiring: the pointer pair and the net row do not mark their give as one with no click");
 }
 
 }   /* namespace suite */

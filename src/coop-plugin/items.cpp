@@ -68,6 +68,9 @@
 #include "../common/grounddiff.h"   /* the area holder's shared-ground compare and the receiving game's near match (F2309 / F2310) */
 #include "../common/ownpick.h"      /* an item this game's own player lifts out of a container this game writes: its removal goes out at once */
 #include "../common/rcgive.h"       /* T-1079: a give made without the cursor (the right-click) - its pairing */
+#include "../common/givecount.h"    /* cause-sac (G21): a give asks the units its object really holds; a give no gesture explains is refused */
+#include "../common/aiplan.h"       /* cause-sac (G21): the giver's current goal (aiplan::Plan) */
+namespace coop { void AiPlanForHandover(unsigned int uid, aiplan::Plan* out); }   /* replicate.cpp (declared in replicate.h): the plan read now */
 #include "../common/givelate.h"   /* give1: the late-give removal, the cancel refunds and the confirmdelay lever's parse */
 #include "../common/showmove.h"   /* T-164 non-shop road: a move with the other game's character / box / pack shows at once */
 #include "../common/handrec.h"   /* T-889 step 2: the hand-over record pp.handover */
@@ -14958,6 +14961,9 @@ int ItShowSameSidAtPod(::InventorySection* sec, int x, int y, const char* wantSi
     return same;
 }
 int ItShowDropAtFeetPod(void* inv, void* item);   /* gz-packtake (audit lead 3): defined below, in this same unnamed namespace */
+/* cause-sac (G21): the counters of src/common/givecount.h's roads (ItShowStart, ItCrossTransfer, ItGiveRefusedRepublish) */
+enum { kGcSentLive = 0, kGcEscrowCount = 1, kGcNgAllowed = 2, kGcNgRefused = 3, kGcRepublished = 4, kGcSlots = 5 };
+long long g_gcN[kGcSlots] = { 0, 0, 0, 0, 0 };
 /* MAIN THREAD, from ItCrossTransfer right after the request went out. Anything unexpected leaves today's road (the put-back stands
    until the answer) - never a half-held move. */
 void ItShowStart(ItPending* p, int dir, int isSplit, int merged, int recreated, int aiTakeOne, int keepToday, int trade,
@@ -15009,6 +15015,20 @@ void ItShowStart(ItPending* p, int dir, int isSplit, int merged, int recreated, 
         /* GIVE: our item is where the put-back filed it; out it goes, NOT behind the guard - our pack's loss publishes - unless that
            loss already went out when the item was lifted (srcOut): then behind the guard, so it is not sent twice */
         if (ItGetAtPod(srcSec, landedX, landedY, &at) == 0 || at == 0 || (at != src.item && at != dst.item)) return;
+        /* cause-sac (G21): the whole object goes into escrow - and is destroyed on the yes - only when it holds exactly the asked
+           units (givecount::EscrowWhole). Otherwise it stays here until the answer and a yes takes exactly those units off it. */
+        int liveQ = 0;
+        if (ItIntPod(at, kItemQuantity, &liveQ) == 0) liveQ = 0;
+        if (givecount::EscrowWhole(liveQ, p->quantity) == 0)
+        {
+            p->giveUnits = 1; p->localItem = at;
+            const long long ne = ++g_gcN[kGcEscrowCount];
+            if (givecount::SayNth(ne) != 0)
+                ErrorLog("[ITEMS] cause-sac: give " + N((long long)p->id) + " '" + std::string(p->baseSid) + "' asks x" + N((long long)p->quantity)
+                         + " but the object at our square holds x" + N((long long)liveQ) + " - it is not lifted whole into the escrow; it stays"
+                           " here until the answer and a yes takes exactly x" + N((long long)p->quantity) + " off it (giveCount escrowCount #" + N(ne) + ")");
+            return;
+        }
         void* esc = ItShowLiftPod(srcInv, at, (srcOut != 0) ? 1 : 0);
         if (esc == 0) return;
         p->showKind = coopshow::kShowGive; p->showObj = esc;
@@ -16213,6 +16233,37 @@ void ItItemtakeRoadSay(const ItEntry& src, const ItEntry& dst, const char* what)
     DebugLog("[ITEMS] itemtake player road: " + std::string(what) + " - box '" + std::string(src.kind == kKindBox ? src.boxKey : dst.boxKey) + "' item="
              + std::string(dst.baseSid) + " (itemtakeRoadSaid=" + N(g_itemtakeRoadSaid) + ")");
 }
+/* cause-sac (G21, src/common/givecount.h): set by the caller just before ItCrossTransfer, read and cleared at its entry.
+   g_ctOursMerged: the units the engine merged onto the give's landed object from other objects of ours in the same pass (the drain's
+   pointer pair). g_ctNoGesture: 1 = the caller's road has no click and no held drag behind it (a same-pass pointer pair, a net row). */
+int g_ctOursMerged = 0, g_ctNoGesture = 0;
+/* the giver's square after a refused give: what stands there now goes out as an add, after the removal of what the other games last
+   heard (the pair's remove was never published, the put-back rang nothing). Only when they differ (givecount::RefuseRepublish). */
+void ItGiveRefusedRepublish(const ItEntry& src, unsigned int srcUid, ::InventorySection* sec, int x, int y)
+{
+    void* at = 0;
+    int q = 0;
+    ItEntry fe; ItClear(&fe);
+    if (sec == 0 || ItSlotInSectionWhy(sec, x, y) != 1 || ItGetAtPod(sec, x, y, &at) == 0 || at == 0 || ItReadFields(at, &fe) != 1
+        || ItIntPod(at, kItemQuantity, &q) == 0 || q <= 0)
+    {
+        ErrorLog("[ITEMS] cause-sac: a refused give's item back in uid " + N((long long)srcUid) + " " + std::string(src.section) + " " + N((long long)x)
+                 + "," + N((long long)y) + " would not read - the other games are not told its square again (giveRepublish unread)");
+        return;
+    }
+    if (givecount::RefuseRepublish(q, src.quantity, (x == src.x && y == src.y) ? 1 : 0) == 0) return;
+    ItPublishHeldRemove(src, srcUid);
+    fe.quantity = q;
+    ItemMoveMsg m;
+    ItMsgFromEntry(fe, &m);
+    m.op = 0;
+    m.x = x; m.y = y;
+    m.section = src.section;
+    ItAddressDeferredRemove(m, src, srcUid);
+    if (ItNetSendMove(m)) { ++g_sent; ++g_gcN[kGcRepublished]; }
+    else ++g_sendFailed;
+    coop::StoreMarkSquadDirtyByUid(srcUid, coop::kHbCauseItem);
+}
 /* review-par1 fold F4a: aiTakeOne 1 = an AI take-one TRANSFER (par1). It never asks the trade window, so it is never priced
    (trade 0) and never refunded: an open window says what the PLAYER is dragging, not what an eating / hauling task took. */
 void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItEntry& dst, unsigned int dstUid,
@@ -16230,6 +16281,8 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
        freed and its address reused, and a later unrelated pair must never be said as the lever's. Compared only, never read through. */
     struct ItemtakeRoadClear { bool on; ~ItemtakeRoadClear() { if (on) g_itemtakeRoadItem = 0; } }
         itemtakeRoadClear = { g_itemtakeRoadItem != 0 && (src.item == g_itemtakeRoadItem || dst.item == g_itemtakeRoadItem) };
+    const int oursMerged = g_ctOursMerged, noGesture = g_ctNoGesture;   /* cause-sac (G21): this call's, never a later one's */
+    g_ctOursMerged = 0; g_ctNoGesture = 0;
     g_ctUndone = 0;
     g_ctBack.used = 0;
     g_ctEnd.used = 0;   /* T-1266 fold 1b (N3): an earlier exit's ending is never run for this move */
@@ -16490,6 +16543,65 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
         g_ctBack.sec = srcSec; g_ctBack.x = landedX; g_ctBack.y = landedY; g_ctBack.obj = 0;
         if (ItGetAtPod(srcSec, landedX, landedY, &g_ctBack.obj) != 0 && g_ctBack.obj != 0) g_ctBack.used = 1;
     }
+    /* ============ cause-sac (G21, src/common/givecount.h): THE GIVE'S COUNT, AND WHAT EXPLAINS A GIVE NOBODY CLICKED ============
+       Read after the put-back, before anything is asked. 2026-12-08 197.78: Kenshi's own storing moved five single meat out of a worn
+       pack into the friend's box and merged three of them onto the first; that first object's give asked the REMOVE's 1 while its
+       put-back and escrow held 4 - the escrow (4) was destroyed on the yes and the friend's game built 1. Now a whole-object give asks
+       the units the put-back object holds when they are exactly its own plus those merged onto it from our other objects this pass
+       (givecount::UnitsAtSend); any other difference keeps the asked count and the object out of the whole-object escrow (ItShowStart:
+       a yes takes exactly the asked units off it). And a give with no click and no held drag behind it, out of our own character, stands
+       only when the giver's current goal explains it (givecount::NoGestureGive) - refused, the put-back stands and nothing is asked. */
+    int giveLive = 0, giveLiveRead = 0;
+    void* giveAt = 0;
+    if (dir != 0 && isSplit == 0 && kept == 0 && ItGetAtPod(srcSec, landedX, landedY, &giveAt) != 0 && giveAt != 0
+        && (giveAt == src.item || giveAt == dst.item) && ItIntPod(giveAt, kItemQuantity, &giveLive) != 0 && giveLive > 0) giveLiveRead = 1;
+    const int giveAsk = (dir != 0 && isSplit == 0 && kept == 0)
+        ? givecount::UnitsAtSend(src.quantity, (giveLiveRead != 0) ? giveLive : 0, oursMerged, mergedGive) : src.quantity;
+    if (dir != 0 && kept == 0 && noGesture != 0)
+    {
+        const int fromChar = (mineHalf.kind == kKindChar && mineUid != 0) ? 1 : 0;
+        aiplan::Plan pl; aiplan::PlanClear(&pl);
+        if (fromChar != 0) AiPlanForHandover(mineUid, &pl);   /* the plan read now (MAIN THREAD); it is also kept as the hand-over snapshot */
+        const int targetsDest = (pl.hasCur != 0
+            && ((pl.cur.kind == aiplan::kTgtKey && ghostHalf.kind == kKindBox && ghostHalf.boxKey[0] != 0 && std::strcmp(pl.cur.key, ghostHalf.boxKey) == 0)
+                || (pl.cur.kind == aiplan::kTgtUid && ghostHalf.kind == kKindChar && ghostUid != 0 && pl.cur.uid == ghostUid))) ? 1 : 0;
+        const int ng = givecount::NoGestureGive(1, fromChar, pl.hasCur, pl.cur.type, (pl.source == aiplan::kSrcJob) ? 1 : 0,
+                                                (pl.source == aiplan::kSrcOwn) ? 1 : 0, targetsDest);
+        const std::string goal = (pl.hasCur != 0)
+            ? "type " + N((long long)pl.cur.type) + " source " + N((long long)pl.source)
+              + (pl.cur.kind == aiplan::kTgtKey ? " on bld " + std::string(pl.cur.key) : pl.cur.kind == aiplan::kTgtUid ? " on uid " + N((long long)pl.cur.uid) : std::string())
+            : std::string("none");
+        if (ng == givecount::kNgRefuse)
+        {
+            const long long nr = ++g_gcN[kGcNgRefused];
+            ItRefundUnclaimed(dir, refundTrade, price, mineUid, src.seq, dst.seq, dst.baseSid, &ghostHalf, &keeperAtMove, "noGesture",
+                              "refused: a give no click and no goal explains");
+            if (isSplit == 0) ItGiveRefusedRepublish(src, srcUid, srcSec, landedX, landedY);   /* a split's stack count goes out from its own road */
+            if (givecount::SayNth(nr) != 0)
+                ErrorLog("[ITEMS] cause-sac: give REFUSED - '" + std::string(dst.baseSid) + "' x" + N((long long)src.quantity) + " (the object holds x"
+                         + N((long long)giveLive) + ") from " + ItStHalfText(src, srcUid) + " into " + ItStHalfText(dst, dstUid)
+                         + ": no click, no held drag, and the giver's current goal (" + goal + ") does not explain it - the engine's move is"
+                           " undone, the item stays with the giver, nothing is asked (giveNoGesture refused #" + N(nr) + ")");
+            return;
+        }
+        if (ng != givecount::kNgNotJudged)
+        {
+            const long long na = ++g_gcN[kGcNgAllowed];
+            if (givecount::SayNth(na) != 0 || giveAsk != src.quantity || (giveLiveRead != 0 && giveLive != src.quantity))
+                DebugLog("[CONSERVE] give with no click: '" + std::string(dst.baseSid) + "' from " + ItStHalfText(src, srcUid) + " into "
+                         + ItStHalfText(dst, dstUid) + " - removed x" + N((long long)src.quantity) + ", the object holds x" + N((long long)giveLive)
+                         + ", merged onto it from our other objects x" + N((long long)oursMerged) + ", asked x" + N((long long)giveAsk)
+                         + "; stands: " + givecount::NoGestureWord(ng) + " (goal " + goal + ") (giveNoGesture allowed #" + N(na) + ")");
+        }
+    }
+    if (dir != 0 && giveAsk != src.quantity)
+    {
+        ++g_gcN[kGcSentLive];
+        if (noGesture == 0)
+            DebugLog("[CONSERVE] give: '" + std::string(dst.baseSid) + "' from " + ItStHalfText(src, srcUid) + " - removed x" + N((long long)src.quantity)
+                     + ", the object holds x" + N((long long)giveLive) + " with x" + N((long long)oursMerged)
+                     + " merged onto it from our other objects: asked x" + N((long long)giveAsk) + " (giveCount sentLive #" + N(g_gcN[kGcSentLive]) + ")");
+    }
     /* T-164 B4-2 / T-199: THE PUT-BACK ABOVE UNDID THE ITEM, NOT THE MONEY - the engine charged the buyer at the move. So every
        refusal from here on gives back this move's exact recorded charge: before the pending row exists through
        ItRefundUnclaimed (it claims the charge first), after it through ItRefundTrade. The checks stay AFTER the put-back on
@@ -16700,6 +16812,7 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
     if (g_reqNextId == 0) g_reqNextId = 1;
     p->ghostUid = ghostUid; p->mineUid = mineUid; p->dir = dir;
     p->quantity = src.quantity > 0 ? src.quantity : (dst.quantity > 0 ? dst.quantity : 1);
+    if (dir != 0 && giveAsk > 0) p->quantity = giveAsk;   /* cause-sac (G21): the units the put-back object really holds, when they are ours */
     p->sentAt = ::GetTickCount();
     std::memcpy(p->ghostSection, ghostHalf.section, kSecCap);
     p->ghostX = ghostHalf.x; p->ghostY = ghostHalf.y;
@@ -16726,6 +16839,10 @@ void ItCrossTransfer(int dir, const ItEntry& src, unsigned int srcUid, const ItE
            very cell. */
         p->localItem = src.item;
         p->giveUnits = isSplit;   /* units off our own stack: localItem is the stack, quantity the units */
+        if (isSplit == 0 && kept == 0 && giveLiveRead != 0 && givecount::EscrowWhole(giveLive, p->quantity) == 0)
+        {   /* cause-sac (G21): the object holds other than the asked units - a yes takes exactly those off it, never the whole object */
+            p->giveUnits = 1; p->localItem = giveAt;
+        }
         p->keptGive = kept;   /* T-932 re-check LOW (b) */
     }
 
@@ -31936,6 +32053,7 @@ void ItRcGiveRun(int j, int* consumed, int curK)
         }
         ++g_rcGiveN[kRcPiece];
         const long long lost0 = g_splitUnitLost;
+        g_ctNoGesture = (r.net != 0 && r.give != 0) ? 1 : 0;   /* cause-sac (G21): a net row has no click behind it - judged on the giver's goal */
         g_ctStAlso = r.item;   /* T-1260: the right-clicked item is the engine's source (a piece's object may stand for it) */
         ItCrossTransfer((r.give != 0) ? 1 : 0, src, jb.srcUid, s_d, jb.dstUid, jb.verdict, 0, 0, 0, (pr == rcgive::kPrMergedGive) ? 1 : 0,
                         0, 1);   /* T-1266 fold 1 (M5): callerEnds - a piece not undone is moved back below (ItRcMoveBack), never removed under it */
@@ -32292,6 +32410,35 @@ void ItemsTickDrain()
        of our objects; left paired, the put-back would carry their units and the drop's merge (HdMergedAt) would swallow their rises
        (T1866 leg 3, A: Read, not seen). The pair is let go: the net (ItRcNetPass, ItRcNetSplit) gives each object on its own. Never in
        a pack (the net takes no change in a pack). */
+    /* cause-sac (G21, src/common/givecount.h): THE UNITS OF OUR OTHER OBJECTS MERGED ONTO A POINTER-PAIRED GIVE'S LANDED OBJECT, counted
+       for every such give - a worn pack's contents included, where the let-go below never runs. 2026-12-08 197.78: Kenshi's own storing
+       moved five single meat out of Rin's worn pack into the friend's food box; the first (606) was filed in an empty square and three
+       more were merged onto it (their destroy said 'addItem'), so 606's give asked 1 while its object held 4. ItCrossTransfer asks the
+       live count when it is exactly the removed count plus these units (givecount::UnitsAtSend). Read before anything is consumed. */
+    static int s_giveOurs[kRing];
+    for (int g0 = 0; g0 < n; ++g0)
+    {
+        s_giveOurs[g0] = 0;
+        const int a0 = s_pair[g0];
+        if (a0 < 0 || s_mine[g0] == 0 || s_mine[a0] != 0) continue;
+        const ItEntry& gr = g_ring[idx[g0]];
+        const ItEntry& ga = g_ring[idx[a0]];
+        if (gr.op != 1 || ga.op != 0 || gr.kind != kKindChar || gr.item == 0) continue;
+        for (int k = 0; k < n; ++k)
+        {
+            const ItEntry& me = g_ring[idx[k]];
+            if (s_consumed[k] != 0 || s_pair[k] >= 0 || me.op != 2 || me.item != ga.item || ItSameAddressee(me, ga) == 0) continue;
+            for (int k2 = 0; k2 < n; ++k2)
+            {
+                const ItEntry& oe = g_ring[idx[k2]];
+                if (k2 == g0 || s_consumed[k2] != 0 || s_pair[k2] >= 0 || ItSameAddressee(oe, gr) == 0) continue;
+                if (rcgive::LetGoOtherRise(me.op, 1, (unsigned long long)(size_t)me.relObj, (unsigned long long)(size_t)gr.item, oe.op,
+                                           (unsigned long long)(size_t)oe.item, (unsigned long long)(size_t)oe.relObj) == 0) continue;
+                s_giveOurs[g0] += givecount::RiseUnits(me.quantity, me.qtyBefore, rcgive::NetLoss(oe.op, oe.quantity, oe.qtyBefore));
+                break;
+            }
+        }
+    }
     static int s_letGo[kRing];   /* review fold 1: the let-go pair's add, by its remove (-1: none) - paired again after the net if no net row took it */
     for (int g0 = 0; g0 < n; ++g0) s_letGo[g0] = -1;
     for (int g0 = 0; g0 < n; ++g0)
@@ -32827,6 +32974,10 @@ void ItemsTickDrain()
                          + N((long long)par.y) + ": the merge seen at the pairing is gone at the send - the old undo runs; the removal of our"
                          " stack " + std::string(sentGone != 0 ? "was sent now" : "could not be sent") + " (dragTakeMergeGone)");
             }
+            /* cause-sac (G21): a same-pass pointer pair has no click and no held drag behind it (those took their own roads above) - a
+               give from our character is judged on the giver's goal, and asks the units its object holds with our merged ones */
+            g_ctOursMerged = (s_mine[k] != 0) ? s_giveOurs[k] : 0;
+            g_ctNoGesture = (s_mine[k] != 0 && cur.lever == 0) ? 1 : 0;   /* the itemgive TEST lever's own pair is its gesture */
             ItCrossTransfer((s_mine[k] == 0) ? 0 : 1, cur, s_uid[k], par, s_uid[s_pair[k]],
                             (s_mine[k] == 0) ? s_box[k] : s_box[s_pair[k]], 0, 0, 0, s_giveMerge[k]);
             continue;
