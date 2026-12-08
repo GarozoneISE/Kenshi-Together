@@ -776,11 +776,14 @@ std::string RestReportToken();
 void GetupPulseTick();
 // " getupPulsed=.. getupDone=.. getupGaveUp=.." for the [P014] REPORT line.
 std::string GetupReportToken();
-// MAIN THREAD, every in-game frame: a copy whose owner's latest STATE (bit 7, sneakwire.h) disagrees with the copy's own
-// stealth mode is put in or out of it through the engine's Character::setStealthMode 0x5C9F10 - once per STATE, once the
-// copy's body is built. The owner side pushes a STATE at once when an owned character's mode changes (RestWatchTick).
+// MAIN THREAD, every in-game frame (looks at the copies every kSneakScanMs): G24 (sneakwire.h SneakRepair) - the owner's last
+// word (STATE bit 7) is kept per copy; while it says sneaking the copy gets Character::setStealthMode(true) (0x5C9F10) at most once
+// a second even when its byte already reads 1, and setStealthMode(false) at that pace when the word says upright and the byte 1;
+// never while the copy fights, is carried, is a ragdoll or its body is not built. A byte still wrong after 10 s free goes to the
+// incident log. The owner side pushes a STATE at once when an owned character's mode changes (RestWatchTick).
 void SneakApplyTick();
-// " sneak[pushed,setOn,setOff,matched,unreadable,fault,waited,reverted,held,faultSkip]=.. sneakWatched=.." for the [P014] REPORT line.
+// " sneak[pushed,setOn,setOff,matched,unreadable,fault,waited,reverted,held,faultSkip]=.. sneakG24[notPushed,words,reasserted,
+// combat,stuck]=.. sneakWatched=.." for the [P014] REPORT line.
 std::string SneakReportToken();
 // sneaktest <ownUid> on|off - TEST-ONLY lever: this game's own character in or out of sneaking at the next SneakApplyTick.
 std::string SneakTestCommand(const std::string& arg);

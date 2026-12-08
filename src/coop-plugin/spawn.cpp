@@ -8307,31 +8307,44 @@ namespace {
 
 const size_t kStealthModeOff = 0xD4;   // Character: the stealth-mode byte setStealthMode compares and stores
 
-struct SneakWant
+// G24 (sneakwire.h SneakRepair): the owner's last word on sneaking, KEPT per copy until the next STATE changes it or the copy goes,
+// and what the copy's game did with it. The copy is looked at every kSneakScanMs; while the word is "sneaking" the setter is called
+// at most once every kSneakRepairMs even when the byte already reads 1 (the setter puts the crouched animation back first).
+struct SneakCopy
 {
-    unsigned int peer;   // the game whose STATE said it
-    bool want;           // that STATE's bit 7
-    bool fresh;          // not acted on yet: one setter call at most per STATE, so the copy's own engine is not fought every frame
-    bool notedWait;      // one sneakWaited per word that had to wait for the copy's body
-    bool notedHeld;      // one sneakHeld per word that had to wait while the copy was carried or a ragdoll
+    unsigned int peer;          // the game whose STATE said it
+    bool want;                  // that STATE's bit 7
+    bool fresh;                 // the word changed (or arrived first) since the last look: acted on at once
+    unsigned char noted;        // the waits counted once per word: 1 body not ready, 2 carried / ragdoll, 4 in a fight, 8 unreadable, 16 fault skip
+    unsigned long lastCallMs;   // GetTickCount of the last setter call on this copy, 0 = none
+    unsigned long mismatchSince;// GetTickCount since the byte disagrees with the word, the copy free; 0 = it agrees (or busy)
+    bool stuckSaid;             // the incident line of this mismatch was written
+    long long calls;            // setter calls on this copy for this word
+    SneakCopy() : peer(0), want(false), fresh(true), noted(0), lastCallMs(0), mismatchSince(0), stuckSaid(false), calls(0) {}
 };
-std::map<unsigned int, SneakWant> g_sneakWant;        // copy uid -> its owner's last word on sneaking, until acted on
-std::map<unsigned int, bool> g_sneakLastWord;         // copy uid -> the owner's word the copy last matched or was set to
+std::map<unsigned int, SneakCopy> g_sneakCopy;        // copy uid -> its owner's last word on sneaking and the copy's repair state
 std::map<unsigned int, const void*> g_sneakFaultBody; // copy uid -> the body whose setter faulted: not called again for that body
 std::vector<std::pair<unsigned int, bool> > g_sneakTestPend;   // sneaktest: own uid -> on/off, applied at the next SneakApplyTick
 std::map<unsigned int, unsigned char> g_ownSneakBit;  // owned uid -> its stealth mode as RestWatchTick last read it
+std::map<unsigned int, long long> g_sneakLogOwn;      // G24: owned uid -> its [SNEAK] owner lines (SneakLogDue per character)
+std::map<unsigned int, long long> g_sneakLogCopy;     // G24: copy uid -> its [SNEAK] copy lines (SneakLogDue per character)
+unsigned long g_sneakLastScan = 0;                    // GetTickCount of the last look at the copies
 
 long long g_ownSneakPushed = 0;   // owner: STATEs pushed at once because an owned character's stealth mode changed
-long long g_sneakSetOn = 0;       // copy: setStealthMode(true) called
-long long g_sneakSetOff = 0;      // copy: setStealthMode(false) called
-long long g_sneakMatched = 0;     // copy: a STATE whose word the copy already matched - nothing called
+long long g_ownSneakNotPushed = 0;// owner: a change whose push could not be sent (the periodic STATE carries it within 5 s)
+long long g_sneakWords = 0;       // copy: owner's words that changed (or arrived first) - each written, per character capped
+long long g_sneakSetOn = 0;       // copy: setStealthMode(true) called with the byte at 0
+long long g_sneakSetOff = 0;      // copy: setStealthMode(false) called with the byte at 1
+long long g_sneakReasserted = 0;  // copy: setStealthMode(true) called again with the byte already at 1 (the crouched animation put back)
+long long g_sneakMatched = 0;     // copy: a word the copy already matched when it came - nothing called
 long long g_sneakUnreadable = 0;  // copy: its mode or its AnimationClass could not be read - nothing called
 long long g_sneakFault = 0;       // copy: the setter faulted (caught)
 long long g_sneakWaited = 0;      // copy: a word that waited for the copy's body to be built
-long long g_sneakReverted = 0;    // copy: the owner's word was unchanged but the copy's own engine had changed its mode since
+long long g_sneakReverted = 0;    // copy: the word unchanged, the copy's own engine had changed its byte since - set back
 long long g_sneakHeld = 0;        // copy: a word that waited while the copy was carried or a ragdoll
+long long g_sneakCombat = 0;      // copy: a word that waited while the copy was in a fight
 long long g_sneakFaultSkip = 0;   // copy: a word not acted on because the setter faulted on that body before
-long long g_sneakLogged = 0;      // [SNEAK] events, owner and copy; coopsneak::SneakLogDue picks the lines printed
+long long g_sneakStuck = 0;       // copy: its byte still disagreed after kSneakStuckMs free - written to the incident log
 
 // 1 sneaking, 0 not, -1 unreadable.
 int SneakRead(const void* c)
@@ -8356,20 +8369,36 @@ int SneakCall(SetStealthModeFn fn, ::Character* c, bool on)
     return 1;
 }
 
-void SneakLog(const std::string& line)
+// G24: one [SNEAK] line, counted per character and apart for the owner's side and the copy's side (SneakLogDue on each count).
+void SneakLog(bool ownerSide, unsigned int uid, const std::string& line)
 {
-    ++g_sneakLogged;
-    if (coopsneak::SneakLogDue(g_sneakLogged)) DebugLog("[SNEAK] " + line + " (event " + S(g_sneakLogged) + ")");
+    long long& n = ownerSide ? g_sneakLogOwn[uid] : g_sneakLogCopy[uid];
+    ++n;
+    if (coopsneak::SneakLogDue(n)) DebugLog("[SNEAK] " + line + " (" + (ownerSide ? "owner" : "copy") + " line " + S(n) + " for this character)");
 }
 
 }   // namespace (sneaking)
 
-// ApplyState (main thread): the owner's word on sneaking, from its STATE's bit 7. SneakApplyTick acts on it.
+// ApplyState (main thread): the owner's word on sneaking, from its STATE's bit 7. SneakApplyTick acts on it and keeps it.
 static void NoteSneakWant(unsigned int uid, unsigned int latchBits, unsigned int fromPeer)
 {
-    SneakWant w;
-    w.peer = fromPeer; w.want = coopsneak::SneakWanted(latchBits); w.fresh = true; w.notedWait = false; w.notedHeld = false;
-    g_sneakWant[uid] = w;
+    const bool want = coopsneak::SneakWanted(latchBits);
+    std::map<unsigned int, SneakCopy>::iterator it = g_sneakCopy.find(uid);
+    const bool first = (it == g_sneakCopy.end());
+    if (first) it = g_sneakCopy.insert(std::make_pair(uid, SneakCopy())).first;
+    SneakCopy& s = it->second;
+    s.peer = fromPeer;
+    if (first || s.want != want)
+    {
+        s.want = want; s.fresh = true; s.noted = 0; s.mismatchSince = 0; s.stuckSaid = false; s.calls = 0;
+        // a first word "upright" is the common case of every copy: not written
+        if (!first || want)
+        {
+            ++g_sneakWords;
+            SneakLog(false, uid, "copy uid=" + S(uid) + " owner word now " + (want ? "sneaking" : "upright")
+                     + " (its STATE bit 7), copy mode " + S((long long)SneakRead(FindSpawned(uid))));
+        }
+    }
 }
 
 // sneaktest (TEST-ONLY): this game's own character in or out of sneaking through the same setter, as the sneak button.
@@ -8395,61 +8424,105 @@ static void SneakTestDrain(SetStealthModeFn fn)
 
 void SneakApplyTick()
 {
-    if (g_sneakWant.empty() && g_sneakTestPend.empty()) return;
+    if (g_sneakCopy.empty() && g_sneakTestPend.empty()) return;
     if (kSetStealthModeRva == 0) return;
     if (EngineWritesBlocked()) return;
     SetStealthModeFn fn = (SetStealthModeFn)((uintptr_t)::GetModuleHandleA(0) + kSetStealthModeRva);
     if (!g_sneakTestPend.empty()) SneakTestDrain(fn);
-    std::map<unsigned int, SneakWant>::iterator it = g_sneakWant.begin();
-    while (it != g_sneakWant.end())
+    const unsigned long now = ::GetTickCount();
+    if (g_sneakLastScan != 0 && now - g_sneakLastScan < coopsneak::kSneakScanMs) return;
+    g_sneakLastScan = (now != 0) ? now : 1;
+    std::map<unsigned int, SneakCopy>::iterator it = g_sneakCopy.begin();
+    while (it != g_sneakCopy.end())
     {
         const unsigned int uid = it->first;
-        SneakWant& w = it->second;
+        SneakCopy& s = it->second;
         ::Character* c = FindSpawned(uid);
-        if (c == 0 || !PlausibleObject(c)) { g_sneakLastWord.erase(uid); g_sneakFaultBody.erase(uid); g_sneakWant.erase(it++); continue; }
+        if (c == 0 || !PlausibleObject(c)) { g_sneakFaultBody.erase(uid); g_sneakCopy.erase(it++); continue; }
         // A handoff since the STATE may have made this game the driver: then its own player or AI decides.
-        if (net::IsUidMine(uid) || !net::RemoteMayWriteStill(uid, w.peer))
+        if (net::IsUidMine(uid) || !net::RemoteMayWriteStill(uid, s.peer)) { g_sneakFaultBody.erase(uid); g_sneakCopy.erase(it++); continue; }
+        const int mode = SneakRead(c);
+        // The common case of every copy: the word "upright" and the copy standing - nothing read further, nothing called.
+        if (!s.want && mode == 0)
         {
-            g_sneakLastWord.erase(uid); g_sneakFaultBody.erase(uid); g_sneakWant.erase(it++); continue;
-        }
-        if (c->hasDied()) { g_sneakWant.erase(it++); continue; }
-        if (!CharacterBuilt(c, 0))
-        {
-            if (!w.notedWait) { w.notedWait = true; ++g_sneakWaited; }
+            if (s.fresh) { ++g_sneakMatched; s.fresh = false; }
+            if (s.stuckSaid) SneakLog(false, uid, "copy uid=" + S(uid) + " follows its owner again: upright");
+            s.mismatchSince = 0; s.stuckSaid = false;
             ++it; continue;
         }
-        // Carried or a ragdoll: the body belongs to the engine's physics for now; the word waits until it stands again.
-        if (BeingCarried(c) || RagdollActive(c))
-        {
-            if (!w.notedHeld) { w.notedHeld = true; ++g_sneakHeld; }
-            ++it; continue;
-        }
+        if (c->hasDied()) { ++it; continue; }
         std::map<unsigned int, const void*>::const_iterator fb = g_sneakFaultBody.find(uid);
-        if (fb != g_sneakFaultBody.end() && fb->second == (const void*)c) { ++g_sneakFaultSkip; g_sneakWant.erase(it++); continue; }
-        const int now = SneakRead(c);
-        // The copy matched (or was set to) this same word before and its mode differs now: its own engine changed it.
-        std::map<unsigned int, bool>::const_iterator lw = g_sneakLastWord.find(uid);
-        if (lw != g_sneakLastWord.end() && lw->second == w.want && now >= 0 && (now == 1) != w.want)
+        if (fb != g_sneakFaultBody.end() && fb->second == (const void*)c)
         {
-            ++g_sneakReverted;
-            SneakLog("copy uid=" + S(uid) + " REVERTED: the owner still says " + (w.want ? "sneaking" : "upright")
-                     + " but the copy's own engine changed its mode to " + S((long long)now) + " since");
+            if ((s.noted & 16) == 0) { s.noted |= 16; ++g_sneakFaultSkip; }
+            ++it; continue;
         }
-        const int act = coopsneak::SneakAction(w.want, now);
-        if (act == coopsneak::kSneakNone) { ++g_sneakMatched; g_sneakLastWord[uid] = w.want; g_sneakWant.erase(it++); continue; }
-        std::string what;
-        if (act == coopsneak::kSneakUnreadable) { ++g_sneakUnreadable; what = "its stealth mode is unreadable - nothing called"; }
+        // Busy: the engine owns the body (not built yet, carried, a ragdoll) or the copy fights - no call, the word kept.
+        int busyWhy = 0;
+        if (!CharacterBuilt(c, 0)) busyWhy = 1;
+        else if (BeingCarried(c) || RagdollActive(c)) busyWhy = 2;
+        else if (CombatModeOnPod(c) == 1) busyWhy = 4;
+        const bool busy = (busyWhy != 0);
+        // The incident clock: free time during which the byte disagrees with the owner's word.
+        const bool mismatching = coopsneak::SneakMismatch(s.want, mode, busy);
+        if (!mismatching)
+        {
+            if (s.stuckSaid && !busy && mode >= 0)
+                SneakLog(false, uid, "copy uid=" + S(uid) + " follows its owner again: " + (s.want ? "sneaking" : "upright"));
+            if (!busy) s.stuckSaid = false;
+            s.mismatchSince = 0;
+        }
+        else if (s.mismatchSince == 0) s.mismatchSince = (now != 0) ? now : 1;
+        if (coopsneak::SneakStuckDue(mismatching, mismatching ? (unsigned int)(now - s.mismatchSince) : 0u, s.stuckSaid))
+        {
+            s.stuckSaid = true;
+            ++g_sneakStuck;
+            IncidentLog("[SNEAK] copy uid=" + S(uid) + " NOT FOLLOWING: its owner says " + (s.want ? "sneaking" : "upright")
+                        + " but the copy's stealth byte still reads " + S((long long)mode) + " after "
+                        + S((long long)(now - s.mismatchSince)) + " ms free (" + S(s.calls) + " setter calls for this word)");
+        }
+        const unsigned int since = (s.lastCallMs == 0) ? 0xFFFFFFFFu : (unsigned int)(now - s.lastCallMs);
+        const int act = coopsneak::SneakRepair(s.want, mode, busy, s.fresh, since);
+        if (act == coopsneak::kRepairBusy)
+        {
+            if ((s.noted & busyWhy) == 0)
+            {
+                s.noted |= (unsigned char)busyWhy;
+                if (busyWhy == 1) ++g_sneakWaited; else if (busyWhy == 2) ++g_sneakHeld; else ++g_sneakCombat;
+            }
+            ++it; continue;
+        }
+        if (act == coopsneak::kRepairUnreadable)
+        {
+            if ((s.noted & 8) == 0) { s.noted |= 8; ++g_sneakUnreadable; SneakLog(false, uid, "copy uid=" + S(uid) + " stealth byte unreadable - nothing called"); }
+            ++it; continue;
+        }
+        if (act != coopsneak::kRepairOn && act != coopsneak::kRepairOff) { ++it; continue; }   // kRepairLater (or none)
+        const bool on = (act == coopsneak::kRepairOn);
+        const bool wasFresh = s.fresh;
+        s.fresh = false;
+        s.lastCallMs = (now != 0) ? now : 1;
+        const int r = SneakCall(fn, c, on);
+        if (r == 1)
+        {
+            ++s.calls;
+            if (on && mode == 1) { ++g_sneakReasserted; ++it; continue; }   // the byte was right: the crouched animation put back, silent
+            if (on) ++g_sneakSetOn; else ++g_sneakSetOff;
+            if (!wasFresh) ++g_sneakReverted;
+            SneakLog(false, uid, "copy uid=" + S(uid) + (wasFresh ? " owner says " : " REVERTED by its own engine, owner still says ")
+                     + (on ? "sneaking: setStealthMode(true)" : "upright: setStealthMode(false)") + ", mode " + S((long long)mode)
+                     + " -> " + S((long long)SneakRead(c)));
+        }
+        else if (r == 0)
+        {
+            if ((s.noted & 8) == 0) { s.noted |= 8; ++g_sneakUnreadable; SneakLog(false, uid, "copy uid=" + S(uid) + " body unreadable - setStealthMode not called"); }
+        }
         else
         {
-            const bool on = (act == coopsneak::kSneakSetOn);
-            const int r = SneakCall(fn, c, on);
-            if (r == 1) { if (on) ++g_sneakSetOn; else ++g_sneakSetOff; what = on ? "setStealthMode(true)" : "setStealthMode(false)"; g_sneakLastWord[uid] = w.want; }
-            else if (r == 0) { ++g_sneakUnreadable; what = "its body is unreadable - nothing called"; }
-            else { ++g_sneakFault; g_sneakFaultBody[uid] = (const void*)c; what = "setStealthMode faulted - not called again for this body"; }
+            ++g_sneakFault; g_sneakFaultBody[uid] = (const void*)c;
+            SneakLog(false, uid, "copy uid=" + S(uid) + " setStealthMode faulted - not called again for this body");
         }
-        SneakLog("copy uid=" + S(uid) + " owner says " + (w.want ? "sneaking" : "upright") + ": " + what
-                 + ", mode now " + S((long long)SneakRead(c)));
-        g_sneakWant.erase(it++);
+        ++it;
     }
 }
 
@@ -8458,7 +8531,9 @@ std::string SneakReportToken()
     return " sneak[pushed,setOn,setOff,matched,unreadable,fault,waited,reverted,held,faultSkip]=" + S(g_ownSneakPushed) + "," + S(g_sneakSetOn)
          + "," + S(g_sneakSetOff) + "," + S(g_sneakMatched) + "," + S(g_sneakUnreadable) + "," + S(g_sneakFault)
          + "," + S(g_sneakWaited) + "," + S(g_sneakReverted) + "," + S(g_sneakHeld) + "," + S(g_sneakFaultSkip)
-         + " sneakWatched=" + S((long long)g_sneakWant.size());
+         + " sneakG24[notPushed,words,reasserted,combat,stuck]=" + S(g_ownSneakNotPushed) + "," + S(g_sneakWords) + "," + S(g_sneakReasserted)
+         + "," + S(g_sneakCombat) + "," + S(g_sneakStuck)
+         + " sneakWatched=" + S((long long)g_sneakCopy.size());
 }
 
 // sneaktest <ownUid> on|off   - TEST-ONLY: queued; SneakApplyTick makes the call at its safe point.
@@ -9525,8 +9600,8 @@ void RestWatchTick()
                 {
                     os->second = sb;
                     const bool pushed = StatePush(uid);
-                    if (pushed) ++g_ownSneakPushed;
-                    SneakLog("owned uid=" + S(uid) + " stealth mode now " + S((long long)sb)
+                    if (pushed) ++g_ownSneakPushed; else ++g_ownSneakNotPushed;   /* G24: the periodic STATE still carries the bit within 5 s */
+                    SneakLog(true, uid, "owned uid=" + S(uid) + " stealth mode now " + S((long long)sb)
                              + (pushed ? " - STATE pushed" : " - not pushed (not announced / no link)"));
                 }
             }
@@ -20604,8 +20679,10 @@ void SpawnWorldTeardown()
     g_bedHoldTest = false;    // the TEST-ONLY bedhold lever lasts one world
     g_ownRagBit.clear();      // T-178 crawl1: owned inRagdoll edges are per world
     g_ownSneakBit.clear();    // owned stealth-mode edges and the owners' words on sneaking are per world
-    g_sneakWant.clear();
-    g_sneakLastWord.clear();
+    g_sneakCopy.clear();      // G24: the owners' kept words and the copies' repair state
+    g_sneakLogOwn.clear();
+    g_sneakLogCopy.clear();
+    g_sneakLastScan = 0;
     g_sneakFaultBody.clear();
     g_sneakTestPend.clear();
     g_carryBreakIn.clear();

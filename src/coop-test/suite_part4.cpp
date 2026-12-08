@@ -1142,6 +1142,64 @@ void t_sneak_copy_action()
     for (long long n = 1; n <= 8; ++n) if (!coopsneak::SneakLogDue(n)) Fail("SneakLogDue first lines");
     if (coopsneak::SneakLogDue(9) || coopsneak::SneakLogDue(99)) Fail("SneakLogDue after the first lines");
     if (!coopsneak::SneakLogDue(100) || !coopsneak::SneakLogDue(200)) Fail("SneakLogDue every 100th");
+
+    /* G24 (2026-12-08): the copy keeps sneaking while its owner does - SneakRepair, its pace, its waits, the 10 s incident. */
+    using namespace coopsneak;
+    const unsigned int never = 0xFFFFFFFFu;
+    if (kSneakRepairMs != 1000u || kSneakStuckMs != 10000u) Fail("G24: one call a second at most, the incident after 10 s");
+    if (kSneakScanMs > kSneakRepairMs) Fail("G24: the copies are looked at more often than the pace");
+    /* the word "sneaking": called again even with the byte already at 1 (the setter puts the crouched animation back) */
+    if (SneakRepair(true, 1, false, false, kSneakRepairMs) != kRepairOn) Fail("G24: sneaking and byte 1, a second later -> setStealthMode(true) again");
+    if (SneakRepair(true, 1, false, false, 5000u) != kRepairOn) Fail("G24: sneaking and byte 1, 5 s later -> called again");
+    if (SneakRepair(true, 0, false, false, never) != kRepairOn) Fail("G24: sneaking, byte 0, never called -> set on");
+    if (SneakRepair(true, 0, false, false, 2000u) != kRepairOn) Fail("G24: the copy's own engine stood it up -> set on again");
+    /* the pace: at most once per kSneakRepairMs, unless the word just changed */
+    if (SneakRepair(true, 1, false, false, kSneakRepairMs - 1) != kRepairLater) Fail("G24: called less than a second ago -> later");
+    if (SneakRepair(true, 0, false, false, 0u) != kRepairLater) Fail("G24: byte 0 but called this very moment -> later");
+    if (SneakRepair(true, 0, false, true, 0u) != kRepairOn) Fail("G24: a word that just changed is acted on at once");
+    if (SneakRepair(false, 1, false, true, 10u) != kRepairOff) Fail("G24: a fresh word upright with byte 1 -> set off at once");
+    /* the word "upright" */
+    if (SneakRepair(false, 0, false, false, never) != kRepairNone) Fail("G24: upright and standing -> nothing");
+    if (SneakRepair(false, 0, true, true, never) != kRepairNone) Fail("G24: upright and standing, even busy -> nothing");
+    if (SneakRepair(false, 1, false, false, kSneakRepairMs) != kRepairOff) Fail("G24: upright but byte 1 -> setStealthMode(false)");
+    if (SneakRepair(false, 1, false, false, 300u) != kRepairLater) Fail("G24: upright but byte 1, called 0.3 s ago -> later");
+    /* busy: a fight, carried, a ragdoll, its body not ready - never called */
+    if (SneakRepair(true, 0, true, true, never) != kRepairBusy) Fail("G24: a busy copy is not called even for a fresh word");
+    if (SneakRepair(true, 1, true, false, never) != kRepairBusy) Fail("G24: a busy sneaking copy is not called");
+    if (SneakRepair(false, 1, true, false, never) != kRepairBusy) Fail("G24: a busy copy is not stood up by us");
+    /* unreadable */
+    if (SneakRepair(true, -1, false, true, never) != kRepairUnreadable) Fail("G24: an unreadable byte -> nothing called");
+    if (SneakRepair(false, 2, false, true, never) != kRepairUnreadable) Fail("G24: a byte other than 0/1 -> nothing called");
+    /* the mismatch clock and the incident */
+    if (!SneakMismatch(true, 0, false) || !SneakMismatch(false, 1, false)) Fail("G24: a free copy whose byte disagrees is a mismatch");
+    if (SneakMismatch(true, 1, false) || SneakMismatch(false, 0, false)) Fail("G24: a copy that agrees is no mismatch");
+    if (SneakMismatch(true, 0, true)) Fail("G24: a busy copy does not run the incident clock");
+    if (SneakMismatch(true, -1, false)) Fail("G24: an unreadable byte does not run the incident clock");
+    if (SneakStuckDue(true, kSneakStuckMs - 1, false)) Fail("G24: 9.999 s is not yet an incident");
+    if (!SneakStuckDue(true, kSneakStuckMs, false)) Fail("G24: 10 s of disagreement is an incident");
+    if (SneakStuckDue(true, 60000u, true)) Fail("G24: the incident is written once per episode");
+    if (SneakStuckDue(false, 60000u, false)) Fail("G24: no mismatch, no incident");
+
+    /* the wiring: spawn.cpp keeps the word, calls through the rule, and logs per character */
+    std::string sp = T313ReadFile("../coop-plugin/spawn.cpp");
+    sp.erase(std::remove(sp.begin(), sp.end(), '\r'), sp.end());
+    if (sp.empty()) { Fail("G24 wiring: spawn.cpp not read"); return; }
+    if (sp.find("const int act = coopsneak::SneakRepair(s.want, mode, busy, s.fresh, since);") == std::string::npos)
+        Fail("G24 wiring: SneakApplyTick does not decide through SneakRepair");
+    if (sp.find("std::map<unsigned int, SneakCopy> g_sneakCopy;") == std::string::npos || sp.find("g_sneakWant.erase(") != std::string::npos)
+        Fail("G24 wiring: the owner's word is not kept per copy (or is still erased after one call)");
+    if (sp.find("else if (CombatModeOnPod(c) == 1) busyWhy = 4;") == std::string::npos
+        || sp.find("else if (BeingCarried(c) || RagdollActive(c)) busyWhy = 2;") == std::string::npos
+        || sp.find("if (!CharacterBuilt(c, 0)) busyWhy = 1;") == std::string::npos)
+        Fail("G24 wiring: a fight, a carry, a ragdoll or an unbuilt body does not make the copy busy");
+    if (sp.find("if (coopsneak::SneakStuckDue(mismatching, mismatching ? (unsigned int)(now - s.mismatchSince) : 0u, s.stuckSaid))") == std::string::npos
+        || sp.find("IncidentLog(\"[SNEAK] copy uid=\" + S(uid) + \" NOT FOLLOWING: ") == std::string::npos)
+        Fail("G24 wiring: a copy that does not follow after 10 s is not written to the incident log");
+    if (sp.find("long long& n = ownerSide ? g_sneakLogOwn[uid] : g_sneakLogCopy[uid];") == std::string::npos
+        || sp.find("SneakLog(true, uid, \"owned uid=\"") == std::string::npos)
+        Fail("G24 wiring: the [SNEAK] lines are not counted per character and apart for owner and copy");
+    if (sp.find("if (g_sneakLastScan != 0 && now - g_sneakLastScan < coopsneak::kSneakScanMs) return;") == std::string::npos)
+        Fail("G24 wiring: the copies are not looked at on the kSneakScanMs pace");
 }
 
 void t_crawl1_goal_name()
