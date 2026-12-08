@@ -1,0 +1,112 @@
+{
+    "version":  "0.4.6-gz.20261208-234943",
+    "source":  "2111fd3",
+    "notes":  "Poses de repos synchronisees ; marche sans saccades en x1 ; depots refuses : boucle coupee et raison au journal ; Base Rebelle : retour du barman ; essai de la fenetre de vente d\u0027animaux (rien n\u0027est vendu) ; mouchards WALKSTOP, WORKTRACE, KEEPERWATCH, ANIMALSALE",
+    "files":  [
+                  {
+                      "path":  "_Shared Wastelands.img",
+                      "size":  557573,
+                      "sha256":  "efd81a56e36d669cfb5d8b9101da0713dad06fd978ec485112622b5ad4925dc3"
+                  },
+                  {
+                      "path":  "_Shared Wastelands.info",
+                      "size":  411,
+                      "sha256":  "3069b7405cecc4a879379ef10ce99f0a75f5f658c28c8501f6ed279f26cb45cd"
+                  },
+                  {
+                      "path":  "addresses/65D604D7-0232C000-B914BEE3-02303600.txt",
+                      "size":  88377,
+                      "sha256":  "bea1c098d2f15b7a549324730770d6af8b11410bd3d40083cf5600927a0286b7"
+                  },
+                  {
+                      "path":  "addresses/6602D59D-0232D000-BBA641C8-02304800.txt",
+                      "size":  88775,
+                      "sha256":  "d71fcf4c434ee1e64d1e2dd44499667b31aaa45cf3e6bd3a9e155a0596f6b97e"
+                  },
+                  {
+                      "path":  "addresses/signatures.sig",
+                      "size":  107109,
+                      "sha256":  "ad2724f57b15685cffb684a96a89c46b8b3c1ce9f74c18a3bc748874cfd8e78e"
+                  },
+                  {
+                      "path":  "licenses/ENet-LICENSE.txt",
+                      "size":  1067,
+                      "sha256":  "49edd0cbc1c43abd9f85f5f24112bfea4b80097d9d81607d26f973c6cb09a546"
+                  },
+                  {
+                      "path":  "licenses/MinHook-LICENSE.txt",
+                      "size":  4446,
+                      "sha256":  "4f21f857550d7be854da6ea5f2da4e6775ca4e3fbb535e4f3d961c47d0bf3335"
+                  },
+                  {
+                      "path":  "licenses/MyGUI-COPYING.MIT.txt",
+                      "size":  1158,
+                      "sha256":  "dab0c4d83c79eabde29d9197f3d6bada8d1345cbf1dd22a21614ee947ecf26f7"
+                  },
+                  {
+                      "path":  "licenses/Ogre-LICENSE.txt",
+                      "size":  1607,
+                      "sha256":  "14268685fe1b5a3b88392aad7792bcc80a0e1b5bb671e68a0c9b4f1c07437f11"
+                  },
+                  {
+                      "path":  "RE_Kenshi.json",
+                      "size":  54,
+                      "sha256":  "5c7eb28a115ad12f9df275c4249b2c4e3ebfdd1e1d903d0bb0fef05a1b199d6f"
+                  },
+                  {
+                      "path":  "Shared Wastelands.mod",
+                      "size":  3466,
+                      "sha256":  "5a08d4d740ce9f4e147e3310f74402764aaf7ec9e4ff3f0de80bf708f61f209f"
+                  },
+                  {
+                      "path":  "shared_wastelands_incidents.1.txt",
+                      "size":  1612088,
+                      "sha256":  "efafcf91fc1e5a6a0c23d1f8dcbb09b2f620684f7560b476e6517f34223e6a9a"
+                  },
+                  {
+                      "path":  "shared_wastelands_incidents.txt",
+                      "size":  3317160,
+                      "sha256":  "fbb9ef61e7e8647e40a581d4b66d1940d9288f5530c50a7770a902f74f8d48c4"
+                  },
+                  {
+                      "path":  "shared_wastelands_status.txt",
+                      "size":  13,
+                      "sha256":  "914e5805ccefa36245dd1db4acec7b782b153408d893d4ca54ddb6837f858992"
+                  },
+                  {
+                      "path":  "SharedWastelands.dll",
+                      "size":  29069312,
+                      "sha256":  "af3d583a1b6d8d2d5fc3ac51e7bfd867920dd00482a2ea0ae36b3fbfd2573576"
+                  },
+                  {
+                      "path":  "shared-wastelands.loader.txt",
+                      "size":  528,
+                      "sha256":  "18ca3f91776982fcb87d3f5b090ae067253d3c0aeafd5fdd073656579cc4267a"
+                  },
+                  {
+                      "path":  "SharedWastelandsLoader.dll",
+                      "size":  16384,
+                      "sha256":  "e770839ec9244cc883aad7c018ae4f25a910768613b2fc7aeb0a9e837e8c347d"
+                  },
+                  {
+                      "path":  "SharedWastelandsServer.exe",
+                      "size":  4782592,
+                      "sha256":  "c5118d14c36f70b8c7d5bc135581d32d9d4ed20f5871af937876ec71fc69c253"
+                  },
+                  {
+                      "path":  "SharedWastelandsSetup.exe",
+                      "size":  156160,
+                      "sha256":  "2020136090786d8cff624d046d7a26922d16d5befa406d1df921cdabb346e8c7"
+                  },
+                  {
+                      "path":  "THIRD-PARTY-NOTICES.txt",
+                      "size":  11567,
+                      "sha256":  "d3566584d8cd46fe7261ad7bafdecd91927dfefc4a6435ba0fee65636301cb2e"
+                  },
+                  {
+                      "path":  "title-background.png",
+                      "size":  2396946,
+                      "sha256":  "18f7c607af7680d5b976412ff53f036c79055ce4ac500b4f3ea9ff2e4e84a479"
+                  }
+              ]
+}
