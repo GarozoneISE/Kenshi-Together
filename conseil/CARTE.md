@@ -10,7 +10,7 @@
 |---|---|---|---|
 | Règle de retour des marchands morts (environ un jour de jeu après la mort, sauf joueur dans la boutique ou juste devant) | `src/coop-plugin/towngen.cpp`, `src/common/gzrespawn.h` | agent (siège Villes et PNJ) | 2026-12-08 |
 | Objets perdus lors d'une prise vers un sac à dos (10 pris, 6 arrivés) | `src/coop-plugin/items.cpp` | agent (siège Conservation des objets) | 2026-12-08 |
-| Gardien des travaux postés (un poste de travail tenu reste tenu) | `src/coop-plugin/build.cpp`, `src/coop-plugin/replicate.cpp`, `src/common/gzjobkeep.h` | agent ; écrit, pas encore compilé | 2026-12-08 |
+| Marche par à-coups de la copie d'un joueur sur un long trajet (les bouts de chemin ne sont plus des buts), garde G23 | `src/common/followplay.h` (partie « walk end »), `ApplyRemoteWalkEnd` dans `src/coop-plugin/replicate.cpp` | agent ; écrit, pas encore compilé | 2026-12-08 |
 | Qui tient la pause (règle « la plus lente gagne ») : affichage seulement, garde G22 | `src/common/pausewho.h`, parties horloge de `src/coop-plugin/store.cpp` et `src/coop-store/store_main.cpp` | agent ; écrit, pas encore compilé | 2026-12-08 |
 
 *Un seul agent par module. On inscrit ici avant de commencer, on retire en fermant. Les tests hors ligne (`src/coop-test/`) sont partagés : chaque agent n'ajoute que ses propres tests et ne touche pas ceux des autres.*

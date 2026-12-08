@@ -2224,6 +2224,11 @@ void t_pausewho_wire();
 void t_pausewho_clock_shape();
 void t_pausewho_line_due();
 void t_pausewho_wiring();
+/* suite_part_walkleg.cpp (guard G23, 2026-12-08): a leg's end of a long walk is never a player's copy's goal - src/common/followplay.h */
+void t_walkleg_rule();
+void t_walkleg_apply();
+void t_walkleg_dest();
+void t_walkleg_wiring();
 
 }   /* namespace suite */
 

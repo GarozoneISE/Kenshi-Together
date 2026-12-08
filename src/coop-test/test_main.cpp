@@ -56009,6 +56009,10 @@ const TestRow kTests[] =
     , { "pausewho_clock_shape", t_pausewho_clock_shape }   /* G22: MSG_CLOCK still 14 bytes, 13 still read */
     , { "pausewho_line_due", t_pausewho_line_due }   /* G22: the press line's 30 s limit; a new holder named is said at once */
     , { "pausewho_wiring", t_pausewho_wiring }   /* G22: store.cpp and store_main.cpp call pausewho's rules */
+    , { "walkleg_rule", t_walkleg_rule }   /* G23: an end farther than kWalkLegDist from the ordered point is a leg; the real ends seen are not */
+    , { "walkleg_apply", t_walkleg_apply }   /* G23: a leg drops the copy's goal, the walk's real end is taken, an older order's leg changes nothing */
+    , { "walkleg_dest", t_walkleg_dest }   /* G23: on a leg the copy walks past the leg's end (the log's numbers); at the real end it stops there */
+    , { "walkleg_wiring", t_walkleg_wiring }   /* G23: ApplyRemoteWalkEnd measures the end, passes the flag, counts and logs the leg */
 };
 
 }   /* namespace suite */

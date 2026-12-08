@@ -626,6 +626,7 @@ long long g_intentSent = 0, g_intentRecv = 0, g_intentRefused = 0;
 long long g_intentGoalResent = 0;   // INTENTs sent only because a Move order's goal moved (task and subject unchanged)
 long long g_intentPlanResent = 0;   // T-1482 review nit: INTENTs sent only because the order queue's / held jobs' shape changed
 long long g_walkEndSent = 0, g_walkEndRecv = 0, g_walkEndOld = 0;   // the walk end (owner 1966 b): sent with a Move order's INTENT; taken as a copy's goal; ignored as an older order's
+long long g_walkEndLeg = 0;   // G23: a walk end received that is a leg of a longer walk (followplay::WalkEndIsLeg) - no goal taken from it
 long long g_handoffInjected = 0, g_handoffControl = 0, g_handoffMatched = 0, g_handoffControlMatched = 0;
 long long g_handoffInjectFailed = 0, g_handoffQuiesceTimedOut = 0, g_handoffSkippedNoIntent = 0, g_handoffSkippedAttack = 0, g_handoffSkippedWindow = 0;
 struct PendingHandoff { unsigned int uid; int control; int wantType; long long tick; char goalBefore[48]; };
@@ -6596,10 +6597,14 @@ void ApplyRemoteWalkEnd(unsigned int uid, int taskType, float x, float z, const 
         return;
     }
     if (taskType != kMoveOrderType) return;
+    // G23: an end far from the ordered point (x, z) is the end of the leg the owner walks now, not the walk's end: never the goal,
+    // so the copy does not stand on it until the next leg's end comes (followplay::WalkEndIsLeg, kWalkLeg).
+    const int leg = (walk->have != 0 && followplay::WalkEndIsLeg(walk->x, walk->z, x, z)) ? 1 : 0;
     const int v = followplay::WalkEndApply(&p.fWalk, 1, walk->order, walk->have, walk->x, walk->z, &p.goalSpent, p.goalSpentX, p.goalSpentZ,
-                                           &p.goalHave, &p.goalX, &p.goalZ);
+                                           &p.goalHave, &p.goalX, &p.goalZ, leg);
     if (v == followplay::kWalkOld) { ++g_walkEndOld; WalkEndSay("recv", uid, *walk, x, z, " IGNORED (an older order's)"); }
     else if (v == followplay::kWalkTake) { ++g_walkEndRecv; WalkEndSay("recv", uid, *walk, x, z, " goal"); }
+    else if (v == followplay::kWalkLeg) { ++g_walkEndLeg; WalkEndSay("recv", uid, *walk, x, z, " leg (not the walk's end)"); }
 }
 
 // PROBE-START: P123
@@ -9079,7 +9084,7 @@ void ReportReplication()
        // desiredSpeed readings below are the ENGINE's own untouched values; anything else means
        // we are writing them and mvWant= is our number, not evidence.
        << " driveSpeed=" << F3(g_driveSpeed)
-       << " intentSent=" << N2(g_intentSent) << " intentGoalResent=" << N2(g_intentGoalResent) << " intentPlanResent=" << N2(g_intentPlanResent) << " walkEnd[sent,recv,old]=" << N2(g_walkEndSent) << "," << N2(g_walkEndRecv) << "," << N2(g_walkEndOld) << " intentRecv=" << N2(g_intentRecv) << " intentRefused=" << N2(g_intentRefused)
+       << " intentSent=" << N2(g_intentSent) << " intentGoalResent=" << N2(g_intentGoalResent) << " intentPlanResent=" << N2(g_intentPlanResent) << " walkEnd[sent,recv,old,leg]=" << N2(g_walkEndSent) << "," << N2(g_walkEndRecv) << "," << N2(g_walkEndOld) << "," << N2(g_walkEndLeg) << " intentRecv=" << N2(g_intentRecv) << " intentRefused=" << N2(g_intentRefused)
        << " handoffInjected=" << N2(g_handoffInjected) << " handoffMatched=" << N2(g_handoffMatched) << " handoffControl=" << N2(g_handoffControl) << " handoffControlMatched=" << N2(g_handoffControlMatched)
        << " handoffInjectFailed=" << N2(g_handoffInjectFailed) << " handoffQuiesceTimedOut=" << N2(g_handoffQuiesceTimedOut)
        << " goalRefill[asked,refilled,failed]=" << N2(g_goalRefillAsked) << "," << N2(g_goalRefilled) << "," << N2(g_goalRefillFailed)   // T-918

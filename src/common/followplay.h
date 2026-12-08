@@ -488,6 +488,22 @@ const float kWalkAgentNearDist = 10.0f;   /* the path agent's own position withi
                                              character's and its units are read right (T3185: equal in x,z) */
 const int   kWalkStateLanded   = 2;       /* the path agent's moving state once its route has landed ... */
 const int   kWalkStatusLanded  = 1;       /* ... and its route status */
+/* G23 (2026-12-08, "a few steps, a pause, a few steps"): on a long walk the engine lands the route one leg at a time - the
+   route end the owner reads and sends is the end of the leg it walks now, 350-500 u ahead and tens of thousands of units from
+   the ordered point (log: order 25285480, fromOrder 35143 down to 32195, a new end every 2-6 s). Taken as the copy's goal, each
+   leg end was the destination of its path (FollowDest's kDestGoal within GoalReachDist of N): the copy braked and stood on it
+   until N was GoalReachDist past it or the next leg's end came, then planned anew - a pause at every leg. An end farther than
+   this from the ordered point is a leg, never the walk's end (WalkEndIsLeg, WalkEndApply's kWalkLeg); the walk's last leg ends
+   near the ordered point (seen: 0 to 41 u) and is the goal as before. A real end this far off (an ordered point the route
+   cannot reach) only costs the goal: the copy follows the owner's newest points and its stop, never past N, as an NPC copy. */
+const float kWalkLegDist       = 100.0f;
+/* The walk end (ex, ez) of a Move order whose ordered point is (ox, oz): a leg of a longer walk, not its end? Farther than
+   kWalkLegDist from the ordered point, or a distance that is not a number (no goal is taken from it). */
+inline bool WalkEndIsLeg(float ex, float ez, float ox, float oz)
+{
+    const float dx = ex - ox, dz = ez - oz, d2 = dx * dx + dz * dz;
+    return !FpFiniteF(d2) || d2 > kWalkLegDist * kWalkLegDist;
+}
 
 /* THE OWNER's side, per character. */
 struct WalkEndOwner
@@ -571,7 +587,8 @@ inline void WalkEndSentNote(WalkEndOwner* w, float ex, float ey, float ez) { w->
 /* THE COPY's side: the owner's order its goal belongs to. */
 struct WalkEndCopy { int haveOrder; unsigned int order; };
 inline void WalkEndCopyReset(WalkEndCopy* c) { c->haveOrder = 0; c->order = 0u; }
-enum { kWalkNoBlock = 0, kWalkTake = 1, kWalkSame = 2, kWalkSpent = 3, kWalkClear = 4, kWalkKeep = 5, kWalkOld = 6, kWalkUnnumbered = 7 };
+enum { kWalkNoBlock = 0, kWalkTake = 1, kWalkSame = 2, kWalkSpent = 3, kWalkClear = 4, kWalkKeep = 5, kWalkOld = 6, kWalkUnnumbered = 7,
+       kWalkLeg = 8 };
 /* A Move order's INTENT at the copy; block: it carried a walk-end block (order, endHave, ex, ez). The goal (*goalHave, *gx, *gz):
    kWalkNoBlock - no block (no walk end is sent for this character - an NPC): nothing changes here; the caller keeps the ordered
                   point as the goal, as before the walk end;
@@ -583,10 +600,13 @@ enum { kWalkNoBlock = 0, kWalkTake = 1, kWalkSame = 2, kWalkSpent = 3, kWalkClea
    kWalkTake    - an end for the copy's order or a newer one: the goal is that end;
    kWalkSame    - the end the goal already holds;
    kWalkSpent   - an end within kGoalSameDist of the goal the owner's last stop used up (*spent, at sx, sz): not brought back (a
-                  newer order's then has no goal).
+                  newer order's then has no goal);
+   kWalkLeg     - G23: an end the caller found to be a leg of a longer walk (leg != 0: WalkEndIsLeg against the order's ordered
+                  point), for the copy's order or a newer one: no goal - even a goal held from the same order's previous leg is
+                  dropped, so the copy never stands on a leg's end; *spent is left as it is.
    A taken end clears *spent, as the goal rule before the walk end did. */
 inline int WalkEndApply(WalkEndCopy* c, int block, unsigned int order, int endHave, float ex, float ez,
-                        bool* spent, float sx, float sz, bool* goalHave, float* gx, float* gz)
+                        bool* spent, float sx, float sz, bool* goalHave, float* gx, float* gz, int leg = 0)
 {
     if (!block) return kWalkNoBlock;
     if (order == 0u) return kWalkUnnumbered;
@@ -594,6 +614,7 @@ inline int WalkEndApply(WalkEndCopy* c, int block, unsigned int order, int endHa
     if (!newer && order != c->order) return kWalkOld;
     c->haveOrder = 1; c->order = order;
     if (!endHave) { if (newer) { *goalHave = false; return kWalkClear; } return kWalkKeep; }
+    if (leg) { *goalHave = false; return kWalkLeg; }
     if (*spent && WalkNear(ex, ez, sx, sz, kGoalSameDist)) { if (newer) *goalHave = false; return kWalkSpent; }
     if (*goalHave && *gx == ex && *gz == ez) return kWalkSame;
     *goalHave = true; *gx = ex; *gz = ez; *spent = false;
