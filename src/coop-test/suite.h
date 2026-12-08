@@ -2234,6 +2234,18 @@ void t_walkleg_rule();
 void t_walkleg_apply();
 void t_walkleg_dest();
 void t_walkleg_wiring();
+/* suite_part_walkstop.cpp (guard G26, 2026-12-08): a player's copy no longer stops on its owner's newest point while the owner walks - src/common/followplay.h */
+void t_walkstop_limit();
+void t_walkstop_replay();
+void t_walkstop_watch();
+void t_walkstop_wiring();
+/* suite_part_worktrace.cpp (2026-12-08, LOG ONLY): the work and follow tracer - src/common/worktrace.h */
+void t_worktrace_filter();
+void t_worktrace_gate();
+void t_worktrace_carry();
+void t_worktrace_keysector();
+void t_worktrace_recent();
+void t_worktrace_wiring();
 
 }   /* namespace suite */
 

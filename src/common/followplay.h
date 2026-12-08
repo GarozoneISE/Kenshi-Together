@@ -33,7 +33,9 @@
  *   path service   = the per-frame path budget serves player copies first - their stop issues, then their other issues -
  *                    and NPC copies after them, oldest waiting first within each (PathServeRank); an NPC copy's issue
  *                    always waits for that queue (PathTakesLeftover).
- *   never past     = a copy updated every frame halts the frame it is level with N (or the stop point) along h.
+ *   never past     = a copy updated every frame halts the frame it is level with its limit along h: the stop point once
+ *                    stated; else N - or, on a player's copy whose owner moves (G26), N carried on along h at the owner's
+ *                    speed for the time since N's owner time, at most LimitLeadCapSec (NeverPastLimit).
  *   speed          = the error e = (T - copy) . h: behind raises the speed (the catch-up levers, fed e), ahead by more than
  *                    kPaceDeadErr lowers it by up to kPaceMaxCut.
  *   the stop       = the owner sends one stop for any character it streams that moved, the frame the engine's own
@@ -427,6 +429,134 @@ inline bool NeverPastRestart(float cx, float cz, float nx, float nz, float hx, f
 {
     return (nx - cx) * hx + (nz - cz) * hz > kRestartAhead;
 }
+
+/* G26 (2026-12-08, "a few steps, a split second's stop, a few steps", mostly at 1x): the limit a player's copy may not pass
+   while its owner walks (no stop stated). It was N itself: the copy replays the owner D behind, and N's age (owner time now
+   minus N's owner time) runs from about 0 up to one report interval I plus the delivery jitter. The delay is clamped at
+   kDelayMaxSec, so at 1x an owner game under 80 fps (I = 12 frames > 0.15 s) has D < 2 I: at 60 fps I = 0.2 s and D = 0.3 s,
+   and the copy, held near T by the pace and the catch-up, comes level with N whenever N's age passes about D - 1.5 u / v
+   (0.245 s for a 27 u/s walker: any report delivered 45 ms later than the fastest one); at 40 fps (I = D = 0.3 s) every
+   report. It then halted, left its path, and started again only once N lay kRestartAhead (6 u) ahead - a 27 u/s walker's
+   report moves N 5.4 u at 60 fps, so two reports, 0.2 to 0.4 s standing, then a fresh path and the catch-up that brought it
+   back onto N. At 2x and 3x the moving reports come every 6 / 4 frames and D = 2 I again (0.2 s / 0.15 s at 60 fps), so N's
+   age stays under D but for 0.1 s of jitter: the halt was rare there.
+   The limit is now where the owner is estimated to stand NOW: N + h x v x min(age, cap), v the newest moving report's speed
+   (per real second, the age's clock), the cap max(D, I) and at most kLimitLeadMaxSec, and the lead at most kLimitLeadMaxDist
+   (widened by this game's recent speed m) whatever v says. A copy playing D behind stays v x D short of it, so it halts only
+   when it truly runs ahead of its owner; an owner that stops sends its stop (the limit is the stop point again) or falls
+   silent (its newest report is a still one, or expires: no lead, the limit is N), as before. lead = false (an NPC copy, an
+   owner not moving, a stop stated) is the old limit exactly. */
+const double kLimitLeadMaxSec  = 0.6;     /* one report interval at the 20 fps load case: the lead never covers more time */
+const float  kLimitLeadMaxDist = 30.0f;   /* kPastRange: a bad speed never moves the limit further than this (x m) */
+/* The time the lead may cover: max(the delay D, the measured report interval I), at most kLimitLeadMaxSec. A delay that is not
+   a usable number counts as kDelayDefaultSec; an interval that is not one counts as none. */
+inline double LimitLeadCapSec(double delaySec, double intervalSec)
+{
+    double c = (delaySec > 0.0 && FpFinite(delaySec)) ? delaySec : kDelayDefaultSec;
+    if (FpFinite(intervalSec) && intervalSec > c) c = intervalSec;
+    if (c > kLimitLeadMaxSec) c = kLimitLeadMaxSec;
+    return c;
+}
+/* The never-past limit (*lx, *lz): the stated stop point (sx, sz) while stopHeld; else N (nx, nz), carried on along the unit
+   heading (hx, hz) by v x min(ageSec, capSec) (at most kLimitLeadMaxDist x m) when lead - a player's copy whose owner moves.
+   No lead, a speed, age or cap that is not a positive number, or a result that is not one: N. */
+inline void NeverPastLimit(bool stopHeld, float sx, float sz, float nx, float nz, bool lead, float hx, float hz, float v,
+                           double ageSec, double capSec, float m, float* lx, float* lz)
+{
+    if (stopHeld) { *lx = sx; *lz = sz; return; }
+    *lx = nx; *lz = nz;
+    if (!lead || !FpFiniteF(v) || !(v > 0.0f) || !FpFinite(ageSec) || !(ageSec > 0.0) || !FpFinite(capSec) || !(capSec > 0.0)) return;
+    const double a = ageSec < capSec ? ageSec : capSec;
+    float d = v * (float)a;
+    const float hi = ScaledLimit(kLimitLeadMaxDist, m);
+    if (d > hi) d = hi;
+    const float ox = nx + hx * d, oz = nz + hz * d;
+    if (!FpFiniteF(ox) || !FpFiniteF(oz)) return;
+    *lx = ox; *lz = oz;
+}
+
+/* G26 MEASURE (the user's capture tool for this bug), LOG ONLY: the brief stops of a PLAYER's copy while its owner walks. Fed
+   once per replayed drive frame: ownerWalking (the owner's newest report moves and has not expired - a stated stop included,
+   so a copy standing on a stop its owner already walked on from counts as cause "stop"), the copy's ground speed (real u/s),
+   the cause the frame reads (kWs*), the owner's speed, the copy's distance short of N along h, this game's recent speed. A
+   stop opens when a copy seen walking (kWsMoveSpeed or more since the owner started) drops under kWsStopSpeed, and is counted
+   when it walks again (kWsMoveSpeed) after kWsMinSec or more; an owner that stops walking, or frames further apart than
+   kWsGapSec (a pause, a load), drop the open stop and the arming. One summary line per copy at most every kWsLineSec, the
+   first at the first stop. */
+enum { kWsNeverPast = 0, kWsStop = 1, kWsPathLeave = 2, kWsPathWait = 3, kWsOther = 4, kWsCauses = 5 };
+const float  kWsStopSpeed = 2.0f;    /* the copy under this is standing (a walker makes 27 u/s) */
+const float  kWsMoveSpeed = 6.0f;    /* at or over this it walks: arms the watch, ends a stop */
+const double kWsMinSec    = 0.08;    /* a standstill shorter than this is a frame's noise, not a stop */
+const double kWsGapSec    = 0.25;    /* drive frames further apart than this: the open stop is dropped */
+const double kWsLineSec   = 30.0;    /* one [WALKSTOP] line per copy at most this often */
+const double kWsPathLeaveSec = 1.0;  /* a stop opening this soon after the copy left its path is cause "path leave" */
+struct WalkStopWatch
+{
+    bool armed, open; double lastAt, openAt; int cause; float ownV, gapN, m;   /* the stop in progress */
+    int wn; double wSumMs, wMaxMs; int wCause[kWsCauses]; double wOwnV, wGapN; float wMaxM; double lineAt;   /* the line's window */
+    long long n, nCause[kWsCauses]; double sumMs, maxMs;   /* since the copy was made */
+};
+inline void WalkStopWindowReset(WalkStopWatch* w)
+{
+    w->wn = 0; w->wSumMs = w->wMaxMs = 0.0; w->wOwnV = w->wGapN = 0.0; w->wMaxM = 0.0f;
+    for (int i = 0; i < kWsCauses; ++i) w->wCause[i] = 0;
+}
+inline void WalkStopReset(WalkStopWatch* w)
+{
+    w->armed = w->open = false; w->lastAt = w->openAt = 0.0; w->cause = kWsOther; w->ownV = w->gapN = w->m = 0.0f;
+    WalkStopWindowReset(w); w->lineAt = 0.0;
+    w->n = 0; w->sumMs = w->maxMs = 0.0;
+    for (int i = 0; i < kWsCauses; ++i) w->nCause[i] = 0;
+}
+/* The cause a frame reads, in this order: held at the never-past limit with no stop stated; a stop stated; the copy left its
+   path within kWsPathLeaveSec (sincePathLeaveSec; a large number when never); on a path whose request has not moved it yet;
+   anything else. */
+inline int WalkStopCause(bool heldAtLimit, bool stopHeld, double sincePathLeaveSec, bool pathWaiting)
+{
+    if (heldAtLimit && !stopHeld) return kWsNeverPast;
+    if (stopHeld) return kWsStop;
+    if (FpFinite(sincePathLeaveSec) && sincePathLeaveSec >= 0.0 && sincePathLeaveSec < kWsPathLeaveSec) return kWsPathLeave;
+    if (pathWaiting) return kWsPathWait;
+    return kWsOther;
+}
+/* One drive frame. true = a stop just ended and was counted (*durMs its length). */
+inline bool WalkStopStep(WalkStopWatch* w, double now, bool ownerWalking, float copySpeed, int cause, float ownV, float gapN,
+                         float m, double* durMs)
+{
+    *durMs = 0.0;
+    if (!FpFinite(now)) return false;
+    if (w->lastAt > 0.0 && (now < w->lastAt || now - w->lastAt > kWsGapSec)) { w->open = false; w->armed = false; }
+    w->lastAt = now;
+    if (!ownerWalking || !FpFiniteF(copySpeed)) { w->open = false; w->armed = false; return false; }
+    if (!w->open)
+    {
+        if (copySpeed >= kWsMoveSpeed) { w->armed = true; return false; }
+        if (w->armed && copySpeed < kWsStopSpeed)
+        {
+            w->open = true; w->openAt = now;
+            w->cause = (cause >= 0 && cause < kWsCauses) ? cause : kWsOther;
+            w->ownV = FpFiniteF(ownV) ? ownV : 0.0f; w->gapN = FpFiniteF(gapN) ? gapN : 0.0f; w->m = FpFiniteF(m) ? m : 1.0f;
+        }
+        return false;
+    }
+    if (copySpeed < kWsMoveSpeed) return false;   /* standing still, or only starting off */
+    w->open = false;
+    const double d = now - w->openAt;
+    if (d < kWsMinSec) return false;
+    const double ms = d * 1000.0;
+    *durMs = ms;
+    ++w->n; ++w->nCause[w->cause]; w->sumMs += ms; if (ms > w->maxMs) w->maxMs = ms;
+    ++w->wn; ++w->wCause[w->cause]; w->wSumMs += ms; if (ms > w->wMaxMs) w->wMaxMs = ms;
+    w->wOwnV += w->ownV; w->wGapN += w->gapN; if (w->m > w->wMaxM) w->wMaxM = w->m;
+    return true;
+}
+/* A summary line is due: the window holds a stop, and none was written yet or the last one is kWsLineSec old. */
+inline bool WalkStopLineDue(const WalkStopWatch& w, double now)
+{
+    if (w.wn <= 0 || !FpFinite(now)) return false;
+    return w.lineAt <= 0.0 || now < w.lineAt || now - w.lineAt >= kWsLineSec;
+}
+inline void WalkStopLineDone(WalkStopWatch* w, double now) { WalkStopWindowReset(w); w->lineAt = now; }
 
 /* THE DESTINATION the engine's pathfinder walks the copy to. */
 struct DestIn

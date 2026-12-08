@@ -74,6 +74,7 @@
 #include <new>
 #include <string>
 
+#include "../common/worktrace.h"   /* WORKTRACE: the event kinds noted by the order wrappers below */
 #include "game/CombatClass.h"   /* T-186 (mig5): replaces the local stand-in declaration of the same four */
 
 namespace {
@@ -655,8 +656,12 @@ void OrdersReceiver::issueOrder(TaskType t, const hand& subject, const Ogre::Vec
     if (a != 0) ((Fn)a)(this, t, &subject, &location, clearOld, shift);
 }
 
+/* WORKTRACE (log only): these wrappers are the MOD's own calls (the engine calls its functions directly) - each is noted for the tracer */
+namespace coop { void WorkTraceEvent(int kind, const void* who, unsigned int uid, unsigned int arg); }
+
 void OrdersReceiver::dropAllOrders()
 {
+    coop::WorkTraceEvent(worktrace::kEvDropOrders, this, 0, 0);
     typedef void (*Fn)(void* self);
     const unsigned long long a = coop::AddrAbs(kGcOrClearOrders);
     if (a != 0) ((Fn)a)(this);
@@ -666,6 +671,7 @@ void OrdersReceiver::dropAllOrders()
    (+0x78) emptied again, each order deleted; the engine runs it after dropAllOrders on giveOrder's clearOld path (0x5C8310). */
 void OrdersReceiver::resetOrders()
 {
+    coop::WorkTraceEvent(worktrace::kEvResetOrders, this, 0, 0);
     typedef void (*Fn)(void* self);
     const unsigned long long a = coop::AddrAbs(kGcOrResetOrders);
     if (a != 0) ((Fn)a)(this);
@@ -675,6 +681,7 @@ void OrdersReceiver::resetOrders()
    runs it after resetOrders (0x32E550) and alone (0x5CDA50). */
 void OrdersReceiver::dropStandingJobs()
 {
+    coop::WorkTraceEvent(worktrace::kEvDropJobs, this, 0, 0);
     typedef void (*Fn)(void* self);
     const unsigned long long a = coop::AddrAbs(kGcOrClearJobs);
     if (a != 0) ((Fn)a)(this);
@@ -682,6 +689,7 @@ void OrdersReceiver::dropStandingJobs()
 
 void OrdersReceiver::dropGoals()
 {
+    coop::WorkTraceEvent(worktrace::kEvDropGoals, this, 0, 0);
     typedef void (*Fn)(void* self);
     const unsigned long long a = coop::AddrAbs(kGcOrClearGoals);
     if (a != 0) ((Fn)a)(this);

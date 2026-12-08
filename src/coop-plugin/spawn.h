@@ -871,6 +871,12 @@ bool CopyKnockdownHeld(unsigned int uid);
 // because every previous reading was taken ~2 minutes after the order. Up to 2 at once.
 void WatchTask(unsigned int uid, int seconds);
 void WatchTaskTick();
+/* WORKTRACE (2026-12-08, LOG ONLY, src/common/worktrace.h): the work and follow tracer's pump (MAIN THREAD, 0.2 s inside), the mod's own
+   events it writes with a goal change (kind worktrace::kEv*; who the character or its order system, 0 anyone; uid; arg a number shown),
+   and its [M1] REPORT token. */
+void WorkTraceTick();
+void WorkTraceEvent(int kind, const void* who, unsigned int uid, unsigned int arg);
+std::string WorkTraceToken();
 
 // Whether an explicit-faction spawn ALSO keeps the reference character's platoon as its
 // container. Only consulted when a faction is set explicitly. Default true.

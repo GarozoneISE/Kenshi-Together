@@ -40,6 +40,7 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include "../common/worktrace.h"   /* WORKTRACE (log only): a gate set or lifted is noted for the tracer */
 static swlogbudget::Gate s_rlCaptureLinesShown;   /* [P006] captured target */
 static swlogbudget::Gate s_rlForgetLinesShown;   /* [P006] watched target */
 namespace { swlogbudget::Gate g_qM2bSuppressed, g_qM2bReleased; }   /* the release build's quiet-logging gates (coop_log.h SW_QUIETLOG) */
@@ -1032,6 +1033,7 @@ void SuppressCharacter(::Character* c, bool on)
                 g_gated[i].armGen = NextPulseGen();   // G1-c fold L1: a new slot is never an old pulse's
                 RaiseGatedHigh((LONG)(i + 1));   // T-354 fold 1: the mark covers slot i BEFORE `ai` is published
                 InterlockedExchangePointer((PVOID volatile*)&g_gated[i].ai, ai);
+                WorkTraceEvent(worktrace::kEvGateOn, c, 0, 0);   /* WORKTRACE (log only) */
                 SW_QUIETLOG(g_qM2bSuppressed, "[M2b] decisions SUPPRESSED", 0, 0, "[M2b] decisions SUPPRESSED for character " + Ptr(c)
                          + " ai=" + Ptr(ai) + " (slot " + Num(i) + ")");
                 return;
@@ -1046,6 +1048,7 @@ void SuppressCharacter(::Character* c, bool on)
         InterlockedExchangePointer((PVOID volatile*)&slot->ai, 0);
         slot->pulses = 0;
         slot->ch = 0;
+        WorkTraceEvent(worktrace::kEvGateOff, c, 0, 0);   /* WORKTRACE (log only) */
         SW_QUIETLOG(g_qM2bReleased, "[M2b] decisions RELEASED", 0, 0, "[M2b] decisions RELEASED for character " + Ptr(c));
     }
 }

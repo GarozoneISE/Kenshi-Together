@@ -235,6 +235,7 @@ static void detour_mainLoop(GameWorld* thisptr, float time)
     // P011 order-lifecycle watch. In-game pump only - there are no characters at the
     // menu. Costs nothing while no watch is active, and logs only on change (F111).
     coop::WatchTaskTick();
+    coop::WorkTraceTick();    // WORKTRACE (log only): the goal changes of this game's working and following player characters
     coop::AppearanceTick();   // H010a: send/apply appearance rolls once they settle (F157)
     coop::CorpseDecayTick();  // a dead copy of another game's character is held short of the rot limit; its owner decides
     coop::ProneParkTick();    // R1-a/R1-a-b: parked prone writes, once CharacterProneSafe says yes

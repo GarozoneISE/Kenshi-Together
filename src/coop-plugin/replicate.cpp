@@ -576,6 +576,9 @@ struct Puppet
                                     // the height it placed at; its [FLOOR] line was printed (so its result line is too)
     double floorAt;                 // T-986 g3: when it was placed (NowSeconds) - the bound of its result's judgement
     bool fBehind;                   // behind schedule (followplay::BehindScheduleStep): it aims at the owner's newest reported point
+    float fCopySpd;                 // G26: the copy's ground speed since the previous replayed frame (u/s; -1 = no sample this frame)
+    double fLastPathLeaveAt;        // G26: when the copy last left its path (PathLeave; NowSeconds, 0 = never)
+    followplay::WalkStopWatch fWalkStop;   // G26 measure: its brief stops while its owner walks (player copies only)
 
     long long nativeSnapTick;
     bool rbActive, rbCeiling; float rbWrote; long long rbFrame;   // T-189 runboost: a raise is on; the ceiling is ours; our last
@@ -1078,6 +1081,10 @@ long long g_followStopWide = 0, g_followOwnerExpired = 0, g_followOwnSentEvicted
 // moved further than a standing owner can, or a velocity over the plausible speed) - the point still moves the owner's
 // newest reported point.
 long long g_followBehindFrames = 0, g_followBehindEnters = 0, g_followSnapOwnerPt[2] = { 0, 0 }, g_followSnapBehind = 0;
+// G26 measure (REPORT walkStop[...], the [WALKSTOP] lines): the brief stops of player copies while their owner walked
+// (followplay::WalkStopStep) - how many, by cause (followplay::kWs*), their summed and longest length in ms.
+long long g_walkStopN = 0, g_walkStopCause[followplay::kWsCauses] = { 0, 0, 0, 0, 0 };
+double g_walkStopSumMs = 0.0, g_walkStopMaxMs = 0.0;
 long long g_followUnrecorded = 0;
 std::map<int, followplay::ClockOff> g_followClk;   // the owner's clock per owner game (its slot)
 long long g_handoffSkippedOrderDrive = 0;
@@ -2234,6 +2241,7 @@ static bool PathPending(const Puppet& p, double now)
 static void PathLeave(unsigned int uid, Puppet& p, CharMovement* mv, float distA, const char* why, bool stop)
 {
     p.pathMode = false;
+    p.fLastPathLeaveAt = NowSeconds();   // G26: the walk-stop measure's cause "path leave"
     PathForgetDest(p);
     p.pathWantIssue = false; p.pathGrant = false;   // D1-b item 2: out of the budget queue
     p.pathWantPriority = false;
@@ -2594,6 +2602,7 @@ static void FollowReset(Puppet& p)
     p.fCopyLX = p.fCopyLZ = 0.0f; p.fCopyLAt = 0.0; p.fCopyAlongV = 0.0f;
     followplay::StopProgressReset(&p.fStopProg); p.fStopStalled = false; p.fStopArrive = followplay::kStopArriveDist;
     p.fBehind = false;
+    p.fCopySpd = -1.0f; p.fLastPathLeaveAt = 0.0; followplay::WalkStopReset(&p.fWalkStop);   // G26
     floorplace::FloorWatchReset(&p.floorW); p.floorPending = false; p.floorTick = 0; p.floorOwnerY = 0.0f; p.floorSaid = false;   // T-424
     p.floorAt = 0.0;   // T-986 g3: the landing judgement's clock
 }
@@ -2638,6 +2647,14 @@ static void FollowFrame(Puppet& p, const Ogre::Vector3& cur, bool ownerMovingNow
     {
         const float v = ((cur.x - p.fCopyLX) * p.fHX + (cur.z - p.fCopyLZ) * p.fHZ) / (float)(now - p.fCopyLAt);
         if (Finite(v)) p.fCopyAlongV = v;
+    }
+    // G26 measure: the copy's ground speed (any direction - a turn of the route is no stop), -1 = no sample this frame
+    p.fCopySpd = -1.0f;
+    if (p.fCopyLAt > 0.0 && now - p.fCopyLAt > 0.0001 && now - p.fCopyLAt < 0.25)
+    {
+        const float gx = cur.x - p.fCopyLX, gz = cur.z - p.fCopyLZ;
+        const float g = sqrtf(gx * gx + gz * gz) / (float)(now - p.fCopyLAt);
+        if (Finite(g)) p.fCopySpd = g;
     }
     p.fCopyLX = cur.x; p.fCopyLZ = cur.z; p.fCopyLAt = now;
     p.fTPlay = now - p.fClkOff - p.followD;
@@ -2689,6 +2706,39 @@ static void FollowIdleFrame(Puppet& p, double now, float* aimX, float* aimZ)
     if (p.fHaveN) { const followplay::Sample& nw = followplay::TrackNewest(p.trk); p.fNX = nw.x; p.fNZ = nw.z; p.fTX = nw.x; p.fTZ = nw.z; }
     if (p.stopHeld) { p.fTX = p.stopX; p.fTZ = p.stopZ; }
     if (p.fHaveN || p.stopHeld) { *aimX = p.fTX; *aimZ = p.fTZ; }
+}
+
+// G26 MEASURE (the user's capture tool for "a few steps, a split second's stop, a few steps"), LOG ONLY: after FollowFrame, on a
+// PLAYER's copy the engine moves every frame, one step of followplay::WalkStopWatch - a stop of the copy while its owner walks
+// (ownerMovingNow: its newest report moves and has not expired), its cause from what last frame's drive did (held at the
+// never-past limit, a stated stop, a path just left, a path not yet walking, else other), the owner's speed, the copy's distance
+// short of N along h and this game's recent speed. A counted stop feeds the REPORT walkStop[...] counters; a [WALKSTOP] summary
+// goes to the ordinary log at most every followplay::kWsLineSec per copy (the first at its first stop). Changes nothing.
+static void FollowWalkStopFrame(unsigned int uid, Puppet& p, const Ogre::Vector3& cur, bool ownerMovingNow)
+{
+    if (!p.followPlayer || p.fVum != 1 || !(p.fCopySpd >= 0.0f)) return;
+    const double now = NowSeconds();
+    const int cause = followplay::WalkStopCause(p.fHeld, p.stopHeld, p.fLastPathLeaveAt > 0.0 ? now - p.fLastPathLeaveAt : 1.0e9,
+                                                p.pathMode && p.pathAwait);
+    const float gapN = (p.fHaveN && p.fHaveH) ? (p.fNX - cur.x) * p.fHX + (p.fNZ - cur.z) * p.fHZ : 0.0f;
+    double ms = 0.0;
+    if (followplay::WalkStopStep(&p.fWalkStop, now, ownerMovingNow, p.fCopySpd, cause, p.fV, gapN, g_gameSpeedM, &ms))
+    {
+        ++g_walkStopN; ++g_walkStopCause[p.fWalkStop.cause]; g_walkStopSumMs += ms;
+        if (ms > g_walkStopMaxMs) g_walkStopMaxMs = ms;
+    }
+    if (!followplay::WalkStopLineDue(p.fWalkStop, now)) return;
+    const followplay::WalkStopWatch& w = p.fWalkStop;
+    char b[400];
+    _snprintf_s(b, sizeof(b), _TRUNCATE,
+                "[WALKSTOP] uid=%u stops=%d since=%.0fs meanMs=%.0f maxMs=%.0f cause[neverPast,stop,pathLeave,pathWait,other]=%d,%d,%d,%d,%d"
+                " ownV=%.1f gapN=%.2f m=%.2f total=%lld totalMaxMs=%.0f",
+                uid, w.wn, w.lineAt > 0.0 ? now - w.lineAt : 0.0, w.wSumMs / (double)w.wn, w.wMaxMs,
+                w.wCause[followplay::kWsNeverPast], w.wCause[followplay::kWsStop], w.wCause[followplay::kWsPathLeave],
+                w.wCause[followplay::kWsPathWait], w.wCause[followplay::kWsOther],
+                w.wOwnV / (double)w.wn, w.wGapN / (double)w.wn, w.wMaxM, w.n, w.maxMs);
+    DebugLog(std::string(b));
+    followplay::WalkStopLineDone(&p.fWalkStop, now);
 }
 
 // T-1494 measure (owner 1958 b), LOG ONLY: a follow copy at (cx, cz) this frame, two gaps. replayGap = its distance from the
@@ -2753,9 +2803,17 @@ static bool FollowDriveStep(unsigned int uid, Puppet& p, CharMovement* mv, const
     // it). A halt at N holds until N is followplay::kRestartAhead ahead again; at the stop point the push finishes the last
     // stretch onto it (p.fStopArrive, the radius DrivePuppet's arrival uses). Not while behind schedule: N and h are then the
     // recording's, which the owner has left, and the copy's path and push end at the owner's newest reported point itself.
+    // G26: the limit on a player's copy whose owner walks (no stop stated) is not N itself but N carried on along h at the
+    // owner's speed for N's age, at most max(D, the report interval) (followplay::NeverPastLimit): at 1x under 80 fps the
+    // copy came level with N between two reports, stood until N was 6 u ahead and walked by fits. Its stop point and an owner
+    // that stands keep the old limits.
     if (!hidden && p.fHaveH && !p.fBehind && (p.stopHeld || p.fHaveN))
     {
-        const float lx = p.stopHeld ? p.stopX : p.fNX, lz = p.stopHeld ? p.stopZ : p.fNZ;
+        const double nAge = p.trk.n > 0 ? (now - p.fClkOff) - followplay::TrackNewest(p.trk).t : 0.0;
+        const double leadCap = followplay::LimitLeadCapSec(p.followD, followplay::DelayInterval(p.fMovIvlSec, p.moveIntervalSec, g_gameSpeedM));
+        float lx = 0.0f, lz = 0.0f;
+        followplay::NeverPastLimit(p.stopHeld, p.stopX, p.stopZ, p.fNX, p.fNZ, playerCopy && p.fMoving,
+                                   p.fHX, p.fHZ, p.fV, nAge, leadCap, g_gameSpeedM, &lx, &lz);
         if (p.fHeld && !p.stopHeld && followplay::NeverPastRestart(cur.x, cur.z, lx, lz, p.fHX, p.fHZ)) p.fHeld = false;
         if (!p.fHeld && p.fCopyAlongV > kFollowPastMovingSpeed && followplay::NeverPastHalt(cur.x, cur.z, lx, lz, p.fHX, p.fHZ))
         {
@@ -4472,7 +4530,11 @@ void DrivePuppet(unsigned int uid, Puppet& p)
         const float arriveF = p.stopHeld ? p.fStopArrive : kArriveDist;
         const double sinceMovingF = p.fLastMovingAt > 0.0 ? fnow - p.fLastMovingAt : 1.0e9;
         if (followplay::ReplayIdle(ownerMovingF, p.pathMode, dist, arriveF, sinceMovingF, p.followD)) FollowIdleFrame(p, fnow, &aimX, &aimZ);
-        else FollowFrame(p, cur, ownerMovingNowF, &aimX, &aimZ);
+        else
+        {
+            FollowFrame(p, cur, ownerMovingNowF, &aimX, &aimZ);
+            FollowWalkStopFrame(uid, p, cur, ownerMovingNowF);   // G26 measure, log only
+        }
     }
 
     // walk1 (review-walk1): the walking-lag histogram, sampled here - before the arrival return and every drive branch - so
@@ -9245,6 +9307,11 @@ void ReportReplication()
        << " followSchedule[behindFrames,behindEnters,snapStuckOwnerPt,snapFarOwnerPt,snapBehind,unrecorded]=" << N2(g_followBehindFrames)
        << "," << N2(g_followBehindEnters) << "," << N2(g_followSnapOwnerPt[0]) << "," << N2(g_followSnapOwnerPt[1])
        << "," << N2(g_followSnapBehind) << "," << N2(g_followUnrecorded)
+       << " walkStop[stops,neverPast,stop,pathLeave,pathWait,other,meanMs,maxMs]=" << N2(g_walkStopN)   // G26 measure
+       << "," << N2(g_walkStopCause[followplay::kWsNeverPast]) << "," << N2(g_walkStopCause[followplay::kWsStop])
+       << "," << N2(g_walkStopCause[followplay::kWsPathLeave]) << "," << N2(g_walkStopCause[followplay::kWsPathWait])
+       << "," << N2(g_walkStopCause[followplay::kWsOther])
+       << "," << F2(g_walkStopN > 0 ? (float)(g_walkStopSumMs / (double)g_walkStopN) : 0.0f) << "," << F2((float)g_walkStopMaxMs)
        << P115ReportFields()   // PROBE P115
        << P124ReportFields()   // PROBE P124
        << P123ReportFields();   // PROBE P123

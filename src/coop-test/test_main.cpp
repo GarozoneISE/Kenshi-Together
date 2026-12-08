@@ -56018,6 +56018,16 @@ const TestRow kTests[] =
     , { "walkleg_apply", t_walkleg_apply }   /* G23: a leg drops the copy's goal, the walk's real end is taken, an older order's leg changes nothing */
     , { "walkleg_dest", t_walkleg_dest }   /* G23: on a leg the copy walks past the leg's end (the log's numbers); at the real end it stops there */
     , { "walkleg_wiring", t_walkleg_wiring }   /* G23: ApplyRemoteWalkEnd measures the end, passes the flag, counts and logs the leg */
+    , { "walkstop_limit", t_walkstop_limit }   /* G26: the never-past limit - stop point, N, N carried on at the owner's speed for N's age, its caps */
+    , { "walkstop_replay", t_walkstop_replay }   /* G26: a 1x walk no longer halts its copy (the old limit did); stop point, silent owner, a copy too far ahead */
+    , { "walkstop_watch", t_walkstop_watch }   /* G26: the walk-stop measure - a stop counted with cause and length, noise and the walk's end not, 30 s lines */
+    , { "walkstop_wiring", t_walkstop_wiring }   /* G26: FollowDriveStep reads NeverPastLimit; the measure, its [WALKSTOP] line and report counters */
+    , { "worktrace_filter", t_worktrace_filter }   /* WORKTRACE: work goals, 10 min after work, a goal on another player's copy */
+    , { "worktrace_gate", t_worktrace_gate }   /* WORKTRACE: 12 lines a minute per character, the rest counted and said */
+    , { "worktrace_carry", t_worktrace_carry }   /* WORKTRACE: drop, pick-up, and a drop given back within 6 s */
+    , { "worktrace_keysector", t_worktrace_keysector }   /* WORKTRACE: the zone of a building's position key */
+    , { "worktrace_recent", t_worktrace_recent }   /* WORKTRACE: the mod's events of the last 0.4 s, for this character or anyone */
+    , { "worktrace_wiring", t_worktrace_wiring }   /* WORKTRACE: on the pump, reads only, through the gates; the mod's events noted */
 };
 
 }   /* namespace suite */

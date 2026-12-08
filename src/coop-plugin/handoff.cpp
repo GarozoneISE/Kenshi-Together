@@ -38,6 +38,7 @@
 /* T-1546 d: the gates of this file's lines that had a limit for the whole run - each about 5 full lines a minute per
    subject, then one count line a minute (the log header's SW_RATELOG / QuietLogDecide) */
 #include "../common/logbudget.h"   /* T-1546 d: the gates below */
+#include "../common/worktrace.h"   /* WORKTRACE (log only): a squad leader change is noted for the tracer */
 static swlogbudget::Gate s_rlIdxDiscardDropped;   /* [RELEASE] squad id */
 static swlogbudget::Gate s_rlPassHeldLogged;   /* [XFER] */
 static swlogbudget::Gate s_rlPuppetNoBodyLogged;   /* [RELEASE] */
@@ -2997,6 +2998,7 @@ static void LeadSentNote(void* ap, int mode, int noteKind, unsigned long noteTic
     {
         ++g_leadEvSent;
         ++g_leadEvSentBy[(noteKind >= 0 && noteKind < (int)coopleadmark::kNoteKinds) ? noteKind : (int)coopleadmark::kNoteKinds];
+        WorkTraceEvent(worktrace::kEvLead, 0, 0, acting);   /* WORKTRACE (log only): for every traced character, with the new acting leader */
         static swlogbudget::Gate s_qLeadEv;   /* each squad's event lines: about 5 a minute */
         const int evGate = QuietLogDecide(&s_qLeadEv, "[LEAD] event", (unsigned long long)key, 0);
         if (evGate == kLogGateDrop) return;
@@ -3011,6 +3013,7 @@ static void LeadSentNote(void* ap, int mode, int noteKind, unsigned long noteTic
     const int k = coopleadmark::LeadBackstopKind(prevSent, prevActing, prevFormal, acting, formal, watched, (formalChar != 0 && !LeaderOut(formalChar)) ? 1 : 0);
     ++g_leadBackstop[k];
     if (k != coopleadmark::kBsMissed && k != coopleadmark::kBsWake && k != coopleadmark::kBsWatched) return;
+    WorkTraceEvent(worktrace::kEvLead, 0, 0, acting);   /* WORKTRACE (log only): a leader change the 1 s pass found */
     static swlogbudget::Gate s_qLeadBs;   /* each squad's backstop lines: about 5 a minute */
     SW_RATELOG(s_qLeadBs, "[LEAD] backstop", (unsigned long long)key, 0, "[LEAD] backstop -> squad=" + N((long long)key) + " lead " + N((long long)prevActing) + " -> " + N((long long)acting) + " formal " + N((long long)prevFormal) + " -> " + N((long long)formal)
              + (k == coopleadmark::kBsMissed ? " MISSED - no note announced it" : (k == coopleadmark::kBsWake ? " (wake: the formal leader stood up - no engine call to note)" : " (watched: its note's send was held back)"))

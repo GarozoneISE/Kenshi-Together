@@ -182,6 +182,8 @@ namespace coop { void P210NoteMade(unsigned int uid, int kind); void P210CopyDes
 #include "../common/uidkeep.h"   /* T-1429 s17: the uid a squad's record lists for a body's handle - the adoption decision */
 #include "tags.h"           // tags1: a label per copy of the other player's characters
 #include "items.h"          // POSE (read-poses): ObjectPositionKey / ObjectByPositionKey - the bed's building key
+#include "tradewin.h"       // WORKTRACE: ItemsTradeRows - the items a traced worker carries
+#include "../common/worktrace.h"   // WORKTRACE: the tracer's rules (log only)
 #include "farm.h"           // T-1125: FarmWorkerListedPod - the occupant in the torture building's worker list
 #include "policy.h"         // T-1125: PolicyVtableRvaPod / PolicyClassNamePod - the building's class on the [CAGED] lines
 #include "../common/farmwire.h"   // T-1125: coopfarm::CageWatchEvent / TortSayFirst / TortKeyHash
@@ -217,6 +219,7 @@ namespace { swlogbudget::Gate g_qM1IntoNull, g_qM1IntoRef, g_qM1IntoCtx, g_qCtxR
 #include <locale>
 #include <cctype>
 #include <cmath>
+#include <algorithm>              /* WORKTRACE: std::sort of the carried names */
 
 // P029 / F231 - declared at GLOBAL SCOPE, as the game's own classes are.
 //
@@ -5341,6 +5344,7 @@ void ReportSpawns()
        << " uidStale[refused,dropped]=" << S(g_uidMint.staleBlockRefused) << "," << S(g_uidMint.staleBlocksDropped)   // M4 fold 2: blocks of an earlier notebook link
        << " uidSweepTicksRefused=" << S(g_uidMint.sweepTicksRefused)   // M4 fold 2 (L-B): every sweep tick that could not mint
        << " mirrorFullRefused=" << S(g_mirrorFullRefused)
+       << WorkTraceToken()   /* WORKTRACE (log only): the work and follow tracer */
        << " mirrorOtherUidRefused=" << S(g_mirrorOtherUidRefused)   // mirror1 fold #6
        << " spawnStaleAddrRetired=" << S(g_spawnStaleAddrRetired)   // T-758
        << " soakWatchFreed=" << S(g_soakWatchFreed) << " gateFreedWithRow=" << S(g_gateFreedWithRow)   // #1 #2
@@ -18461,6 +18465,292 @@ void WatchTaskTick()
             w.active = false;
         }
     }
+}
+
+/* ===================== WORKTRACE (2026-12-08, LOG ONLY): THE WORK AND FOLLOW TRACER - src/common/worktrace.h says why and the rules =====
+   Every 0.2 s on the main pump, for each character this game runs (net::IsUidMine) of this game's player faction (IsPlayerFactionPod):
+   its current goal read in place as replicate.cpp's plan read does it (the order system AI+0x20, its goal's task data +0x1C0 and that
+   task data's type +0x44, the goal's target hand +0x1C8 - kPlanCurTd / kPlanCurHand / kPlanTdType there: no new offset). Only on a
+   change of a traced character (worktrace::Traced) the expensive reads run: the engine's goal words (describeCurrentGoal), the target
+   (hand::getCharacter / asBuilding, its position key - ObjectPositionKey with the lever population 0, so no item counter moves), the
+   zones (AreaViewTS / AreaHolderSlotTS), the items carried (ItemsTradeRows, the trade window's read: own items and carried packs), the
+   order lists' counts, the selection, the camera, and the mod's own events of the last 0.4 s (worktrace::Ring, filled by
+   WorkTraceEvent). A traced character's carried units are also read every 2 s: a drop, a pick-up or a give back gets its own line.
+   Spacing: worktrace::GateTake, 12 lines per character per minute and 120 in all; the skipped lines are counted and said. Reads only:
+   nothing here writes to the engine. */
+namespace {
+struct WtChar
+{
+    int primed, type, oldCopyNow, everWork, carried, lastDownUnits;
+    unsigned int lastWorkMs, lastCarryMs, lastDownMs, seenMs;
+    unsigned char hand[0x20];
+    std::string goalWords, targetWords;
+    worktrace::Gate gate;
+};
+std::map<unsigned int, WtChar> g_wt;
+worktrace::Ring g_wtRing;            /* zero-initialised static: empty */
+worktrace::Gate g_wtGlobal = { 0, 0, 0, 0, 0 };
+unsigned int g_wtLastTick = 0;
+void* g_wtSel[16];
+int g_wtSelN = -2;                   /* -2: never read */
+long long g_wtChanges = 0, g_wtWritten = 0, g_wtCarryLines = 0, g_wtBack = 0, g_wtUnread = 0, g_wtEvents = 0, g_wtSelChanges = 0;
+long long g_wtGlobalSkipped = 0;
+
+int WtGoalPod(const char* ts, int* type, unsigned char* hb)   /* 1 read, 0 faulted */
+{
+    __try
+    {
+        const char* td = *(const char* const*)(ts + 0x1C0);
+        *type = (td != 0) ? *(const int*)(td + 0x44) : 0;
+        std::memcpy(hb, ts + 0x1C8, 0x20);
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+int WtHandTargetPod(const unsigned char* hb, ::Character** ch, void** bld)   /* 1 a target, 0 the empty hand, -1 faulted */
+{
+    *ch = 0; *bld = 0;
+    __try
+    {
+        const hand& h = *(const hand*)hb;
+        if (!h) return 0;
+        *ch = h.getCharacter();
+        if (*ch == 0) *bld = (void*)h.asBuilding();
+        return 1;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { *ch = 0; *bld = 0; return -1; }
+}
+const char* WtOrdersOf(::Character* c)
+{
+    void* ai = GetCharacterAI(c);
+    if (!PlausibleObject(ai)) return 0;
+    const char* ts = 0;
+    __try { ts = *(const char* const*)((const char*)ai + 0x20); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+    return PlausibleObject(ts) ? ts : 0;
+}
+std::string WtZoneWords(int sx, int sy)
+{
+    Sector s; s.x = sx; s.y = sy;
+    int held = -1, mine = -1, otherLoaded = -1, here = -1;
+    AreaViewTS(s, &held, &mine, &otherLoaded, &here, 0, 0);
+    const int slot = AreaHolderSlotTS(s);
+    const std::string who = (mine == 1) ? std::string("moi")
+                          : (held == 1) ? "l'autre joueur" + (slot >= 0 ? " (slot " + S((long long)slot) + ")" : std::string())
+                          : (held == 0) ? std::string("personne") : std::string("? (carte des zones pas fraiche)");
+    return "zone " + S((long long)sx) + "," + S((long long)sy) + " chargee ici=" + S((long long)here) + " tenue par " + who;
+}
+/* the goal's target: " -> uid N (copie d'un autre joueur|a moi) 'name'" / " -> bld <key> (zone ...)" / ""; *copy 1 = a character another game runs */
+std::string WtTargetWords(const unsigned char* hb, int* copy)
+{
+    *copy = 0;
+    ::Character* ch = 0; void* bld = 0;
+    const int r = WtHandTargetPod(hb, &ch, &bld);
+    if (r == 0) return std::string();
+    if (r < 0) return " -> (cible illisible)";
+    if (ch != 0 && PlausibleObject(ch))
+    {
+        const unsigned int u = FindSpawnedUid(ch);
+        std::string nm;
+        NameOf(ch, &nm);
+        if (u != 0 && !net::IsUidMine(u)) *copy = 1;
+        return " -> perso uid " + S((long long)u) + " '" + nm + "'" + (u == 0 ? " (pas dans l'index du mod)" : (*copy != 0 ? " (COPIE d'un perso d'un autre joueur)" : " (a ce jeu)"));
+    }
+    if (bld != 0 && PlausibleObject(bld))
+    {
+        char key[200]; key[0] = 0;
+        if (ObjectPositionKey(bld, key, (int)sizeof key, "", 0, 1) == 0 || key[0] == 0) return " -> batiment (cle illisible)";
+        int sx = 0, sy = 0;
+        return " -> bat " + std::string(key) + (worktrace::KeySector(key, &sx, &sy) != 0 ? " (" + WtZoneWords(sx, sy) + ")" : std::string());
+    }
+    return " -> autre cible";
+}
+/* the units carried (own items and carried packs, ItemsTradeRows), -1 unread; *words the four largest by name */
+int WtCarried(::Character* c, std::string* words)
+{
+    if (words != 0) words->clear();
+    std::vector<TradeInvRow> rows;
+    if (ItemsTradeRows((void*)c, &rows, 0) != 1) return -1;
+    std::map<std::string, int> byName;
+    int total = 0;
+    for (size_t i = 0; i < rows.size(); ++i) { const int q = rows[i].qty > 0 ? rows[i].qty : 1; total += q; byName[rows[i].name] += q; }
+    if (words != 0 && !byName.empty())
+    {
+        std::vector<std::pair<int, std::string> > v;
+        for (std::map<std::string, int>::const_iterator it = byName.begin(); it != byName.end(); ++it) v.push_back(std::make_pair(-it->second, it->first));
+        std::sort(v.begin(), v.end());
+        std::string w;
+        for (size_t i = 0; i < v.size() && i < 4; ++i) w += (i != 0 ? ", " : "") + v[i].second + " x" + S((long long)-v[i].first);
+        if (v.size() > 4) w += ", +" + S((long long)(v.size() - 4)) + " autres";
+        *words = " [" + w + "]";
+    }
+    return total;
+}
+std::string WtViewWords(::Character* c, const Ogre::Vector3& p)
+{
+    int sel = 0;
+    for (int i = 0; i < g_wtSelN; ++i) if (g_wtSel[i] == (void*)c) sel = 1;
+    std::string camWords = " vu-camera=?";
+    float eye[3], dir[12];
+    if (PingCameraCorners(eye, dir) == 1)
+    {
+        camview::View v;
+        const float feet[3] = { p.x, p.y, p.z };
+        const float dx = p.x - eye[0], dy = p.y - eye[1], dz = p.z - eye[2];
+        const int seen = camview::PlanesFromCorners(eye, dir, camview::kRangeFallback, &v) ? (camview::CamKeeps(v, feet, 1.5f, 2.0f) ? 1 : 0) : -1;
+        camWords = " vu-camera=" + S((long long)seen) + " dist-camera=" + S((long long)std::sqrt(dx * dx + dy * dy + dz * dz));
+    }
+    return " | selectionne=" + S((long long)(g_wtSelN < 0 ? -1 : sel)) + " suivi-camera=" + S((long long)(GetTarget() == c ? 1 : 0)) + camWords;
+}
+std::string WtRecentWords(::Character* c, const char* ts, unsigned int uid, unsigned int now)
+{
+    worktrace::Event ev[8];
+    const int n = worktrace::Recent(g_wtRing, now, c, ts, uid, ev, 8);
+    if (n == 0) return " | juste avant: rien du mod";
+    std::string w = " | juste avant:";
+    for (int i = 0; i < n; ++i)
+        w += std::string(i != 0 ? ";" : "") + " " + worktrace::EvWord(ev[i].kind) + (ev[i].arg != 0 ? " (" + S((long long)ev[i].arg) + ")" : std::string())
+           + " il y a " + S((long long)(unsigned int)(now - ev[i].ms)) + " ms";
+    return w;
+}
+/* one line through both gates; the character's skipped lines are said on it */
+void WtSay(WtChar& st, const std::string& line, unsigned int now)
+{
+    if (worktrace::GateTake(&st.gate, now, worktrace::kLinesPerMin) == 0) return;
+    if (worktrace::GateTake(&g_wtGlobal, now, worktrace::kGlobalPerMin) == 0) { ++g_wtGlobalSkipped; ++st.gate.skipped; return; }
+    const long long skipped = worktrace::GateSkippedTake(&st.gate);
+    ++g_wtWritten;
+    DebugLog(line + (skipped > 0 ? " | lignes sautees avant celle-ci=" + S(skipped) : std::string()));
+}
+} // namespace
+
+void WorkTraceEvent(int kind, const void* who, unsigned int uid, unsigned int arg)
+{
+    worktrace::RingPut(&g_wtRing, (unsigned int)::GetTickCount(), kind, who, uid, arg);
+    ++g_wtEvents;
+}
+
+void WorkTraceTick()
+{
+    const unsigned int now = (unsigned int)::GetTickCount();
+    if (g_wtLastTick != 0 && (unsigned int)(now - g_wtLastTick) < worktrace::kTickMs) return;
+    g_wtLastTick = now;
+    {   /* the selection: a change is an event for everyone */
+        void* sel[16];
+        const int n = SelectedCharacters(sel, 16);
+        bool same = (n == g_wtSelN);
+        for (int i = 0; same && i < n; ++i) if (sel[i] != g_wtSel[i]) same = false;
+        if (!same)
+        {
+            if (g_wtSelN != -2)
+            {
+                ++g_wtSelChanges;
+                WorkTraceEvent(worktrace::kEvSelection, 0, 0, n > 0 ? FindSpawnedUid(sel[0]) : 0);
+            }
+            g_wtSelN = n;
+            for (int i = 0; i < n && i < 16; ++i) g_wtSel[i] = sel[i];
+        }
+    }
+    for (int i = 0; i < kMaxMirror; ++i)
+    {
+        unsigned int uid = 0;
+        ::Character* c = 0;
+        if (!MirrorSlot(i, &uid, &c) || uid == 0 || c == 0 || !PlausibleObject(c)) continue;
+        if (!net::IsUidMine(uid) || IsPlayerFactionPod(c) != 1) continue;
+        const char* ts = WtOrdersOf(c);
+        int type = 0;
+        unsigned char hb[0x20];
+        if (ts == 0 || WtGoalPod(ts, &type, hb) == 0) { ++g_wtUnread; continue; }
+        std::map<unsigned int, WtChar>::iterator it = g_wt.find(uid);
+        if (it == g_wt.end())
+        {
+            WtChar z;
+            z.primed = 0; z.type = 0; z.oldCopyNow = 0; z.everWork = 0; z.carried = -1; z.lastDownUnits = 0;
+            z.lastWorkMs = 0; z.lastCarryMs = 0; z.lastDownMs = 0; z.seenMs = now;
+            std::memset(z.hand, 0, sizeof z.hand);
+            worktrace::GateClear(&z.gate);
+            it = g_wt.insert(std::make_pair(uid, z)).first;
+        }
+        WtChar& st = it->second;
+        st.seenMs = now;
+        if (worktrace::IsWorkTask(type) != 0) { st.everWork = 1; st.lastWorkMs = now; }
+        const bool changed = st.primed == 0 || type != st.type || std::memcmp(hb, st.hand, sizeof hb) != 0;
+        if (changed)
+        {
+            int newCopy = 0;
+            ::Character* tc = 0; void* tb = 0;
+            if (type > 0 && WtHandTargetPod(hb, &tc, &tb) == 1 && tc != 0 && PlausibleObject(tc))
+            {
+                const unsigned int tu = FindSpawnedUid(tc);
+                newCopy = (tu != 0 && !net::IsUidMine(tu)) ? 1 : 0;
+            }
+            const int traced = worktrace::Traced(st.type, type, st.everWork, st.lastWorkMs, now, st.oldCopyNow, newCopy);
+            const std::string oldGoal = st.goalWords, oldTarget = st.targetWords;
+            const int wasPrimed = st.primed, oldType = st.type;
+            st.type = type; std::memcpy(st.hand, hb, sizeof hb); st.primed = 1; st.oldCopyNow = newCopy;
+            if (traced != 0)
+            {
+                ++g_wtChanges;
+                int copy = 0;
+                st.goalWords = S((long long)type) + " '" + ((AITaskSytem*)(void*)ts)->describeCurrentGoal() + "'";
+                st.targetWords = (type > 0) ? WtTargetWords(hb, &copy) : std::string();
+                std::string nm, carryWords;
+                NameOf(c, &nm);
+                const int carried = WtCarried(c, &carryWords);
+                st.carried = carried; st.lastCarryMs = now;
+                Ogre::Vector3 p(0.0f, 0.0f, 0.0f);
+                const bool posOk = SafeReadPosition(c, &p);
+                const Sector sec = SectorOf(p.x, p.z);
+                long long queued = -1; int pending = -1, standing = -1;
+                OrderListCounts(c, &queued, &pending, &standing);
+                WtSay(st, "[WORKTRACE] uid=" + S((long long)uid) + " '" + nm + "' but " + st.goalWords + st.targetWords
+                        + " | avant: " + (wasPrimed != 0 ? (oldGoal.empty() ? S((long long)oldType) + " (non trace, mots non lus)" : oldGoal + oldTarget) : std::string("(premiere lecture)"))
+                        + " | pos=" + (posOk ? F1(p.x) + "," + F1(p.y) + "," + F1(p.z) + " " + WtZoneWords(sec.x, sec.y) : std::string("illisible"))
+                        + " | porte=" + S((long long)carried) + carryWords
+                        + " | ordres[file,attente,travaux]=" + S(queued) + "," + S((long long)pending) + "," + S((long long)standing)
+                        + WtViewWords(c, p) + WtRecentWords(c, ts, uid, now), now);
+            }
+            else { st.goalWords.clear(); st.targetWords.clear(); }
+        }
+        /* a traced character's carried units, every 2 s */
+        const bool tracedNow = worktrace::Traced(st.type, st.type, st.everWork, st.lastWorkMs, now, 0, 0) != 0;   /* work only: a follower's load is not read */
+        if (tracedNow && (unsigned int)(now - st.lastCarryMs) >= worktrace::kCarryEveryMs)
+        {
+            st.lastCarryMs = now;
+            std::string carryWords;
+            const int carried = WtCarried(c, &carryWords);
+            const int step = worktrace::CarryStep(st.carried, carried, (unsigned int)(now - st.lastDownMs), st.lastDownUnits);
+            if (step == worktrace::kCarryDown || step == worktrace::kCarryUp || step == worktrace::kCarryBack)
+            {
+                ++g_wtCarryLines;
+                if (step == worktrace::kCarryBack) ++g_wtBack;
+                std::string nm;
+                NameOf(c, &nm);
+                Ogre::Vector3 p(0.0f, 0.0f, 0.0f);
+                const bool posOk = SafeReadPosition(c, &p);
+                const Sector sec = SectorOf(p.x, p.z);
+                WtSay(st, "[WORKTRACE] uid=" + S((long long)uid) + " '" + nm + "' porte " + S((long long)st.carried) + " -> " + S((long long)carried)
+                        + ": " + worktrace::CarryWord(step) + carryWords + " | but " + (st.goalWords.empty() ? S((long long)st.type) : st.goalWords) + st.targetWords
+                        + " | pos=" + (posOk ? F1(p.x) + "," + F1(p.y) + "," + F1(p.z) + " " + WtZoneWords(sec.x, sec.y) : std::string("illisible"))
+                        + WtViewWords(c, p) + WtRecentWords(c, ts, uid, now), now);
+                if (step == worktrace::kCarryDown) { st.lastDownMs = now; st.lastDownUnits = st.carried - carried; }
+                else st.lastDownUnits = 0;
+            }
+            if (carried >= 0) st.carried = carried;
+        }
+    }
+    for (std::map<unsigned int, WtChar>::iterator it = g_wt.begin(); it != g_wt.end(); )
+        if ((unsigned int)(now - it->second.seenMs) > worktrace::kForgetMs) g_wt.erase(it++); else ++it;
+}
+
+/* the [M1] REPORT token */
+std::string WorkTraceToken()
+{
+    long long skippedChar = 0;
+    for (std::map<unsigned int, WtChar>::const_iterator it = g_wt.begin(); it != g_wt.end(); ++it) skippedChar += it->second.gate.skippedAll;
+    return " workTrace[chars,changes,written,carryLines,givenBack,skippedChar,skippedGlobal,unread,events,selChanges]=" + S((long long)g_wt.size()) + ","
+         + S(g_wtChanges) + "," + S(g_wtWritten) + "," + S(g_wtCarryLines) + "," + S(g_wtBack) + "," + S(skippedChar) + "," + S(g_wtGlobalSkipped) + ","
+         + S(g_wtUnread) + "," + S(g_wtEvents) + "," + S(g_wtSelChanges);
 }
 
 /* tasks: the animation the character plays now, from the pose reading (PoseReadPod): its name, whether it loops, the character's
