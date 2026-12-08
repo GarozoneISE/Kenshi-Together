@@ -59,6 +59,7 @@
 #include "addresses.h"                     /* AddrTableName, AddrExeFingerprint */
 #include "../common/reportroad.h"            /* T-1457: which steps of a report run on a switched-off game (ReportStepRuns) */
 #include "../common/logrotate.h"            /* the names of a launch's log parts (.start, .prev) */
+#include "../common/incidentlog.h"          /* lot A 2026-12-08 (G16): the incident logs' names and their room in a report */
 #include "../common/modversion.h"           /* the mod's version: the report's info line and the title screen's version line */
 #include "soak.h"                          /* GameplayRunning */
 #include "doors.h"                         /* ReportDoors - the door totals go into the log a report packs */
@@ -536,6 +537,7 @@ struct Job
     std::wstring logStart[3], logMiddle[3];   /* each launch's opening (.start) and middle (.prev) parts, when its log grew past
                                                  2 MB (the 10 MB ceiling, coop_log.cpp); index = launch, 0 = this one */
     std::wstring serverLog;  /* the log of the world server this game started (UiServerLogPath); empty = none */
+    std::wstring incident[3];   /* lot A 2026-12-08 (G16): each launch's incident log (coop_log.h IncidentLogPath); index = launch, 0 = this one */
     std::string keeperHead;  /* T-910: report.txt's empty-shop repairs line */
     std::string keeperText;  /* T-910: every [KEEPER] line of this launch (LogKeeperLinesText), for keeper-lines.txt */
     std::wstring crashFolder;   /* <mod folder>\crashes\ (src/common/crashkeep.h); empty = the mod folder could not be read */
@@ -926,6 +928,15 @@ void RunJob(Job& j)
             haveMiddle[L] = !j.logMiddle[L].empty() && ReadTail(j.logMiddle[L], coopbug::kRawLogWindow, &raw, &middle[L].rawTotal, &middle[L].rawDropped, 0);
             if (haveMiddle[L] && !coopbug::PackLog(raw, &middle[L], stop)) return;
         }
+        /* lot A 2026-12-08 (G16): each launch's incident log - the proof lines the cut of the middle cannot delete - packed as a log is
+           (the same address scrub) */
+        coopbug::LogPack incident[3];
+        bool haveIncident[3];
+        for (int L = 0; L < 3; ++L)
+        {
+            haveIncident[L] = !j.incident[L].empty() && ReadTail(j.incident[L], coopbug::kRawLogWindow, &raw, &incident[L].rawTotal, &incident[L].rawDropped, 0);
+            if (haveIncident[L] && !coopbug::PackLog(raw, &incident[L], stop)) return;
+        }
         raw.clear();
         std::string crashName; std::vector<unsigned char> crash;
         const int crashLaunch = FindCrash(j.crashFolders, havePrev ? prevEnd : 0, haveOlder ? olderEnd : 0, prevCrashAt, olderCrashAt, &crashName, &crash);
@@ -1067,6 +1078,21 @@ void RunJob(Job& j)
                           "every [KEEPER] line this launch wrote (the first 50 and the newest 200, kept in memory so a cut of the log cannot lose them)" };
             parts.push_back(p);
         }
+        /* lot A 2026-12-08 (G16): the incident logs - cut last (kOrderCrash; the oldest launch's first: cutFirst 3, 2, 0 - never 1, which
+           keeps a part's first bytes), each keeping its room (swincident::ReportFloor) through the first pass */
+        int incidentAt[3] = { -1, -1, -1 };
+        {
+            const char* const incWords[3] = { "this launch's incident log (every Error line and every proof line, never cut in its middle)",
+                                              "the previous launch's incident log", "the incident log from two launches ago" };
+            const int incCutFirst[3] = { 0, 2, 3 };
+            for (int L = 0; L < 3; ++L)
+            {
+                if (!haveIncident[L]) continue;
+                ZipPart p = { cooplogrot::RotatedName(std::string(swincident::kFileName), L), coopbug::kOrderCrash, &incident[L], 0, incWords[L], incCutFirst[L] };
+                incidentAt[L] = (int)parts.size();
+                parts.push_back(p);
+            }
+        }
         std::vector<coopbug::BudgetPart> bp(parts.size() + 1);
         for (size_t k = 0; k < parts.size(); ++k)
         {
@@ -1101,7 +1127,19 @@ void RunJob(Job& j)
         }
         /* report.txt and the zip's end record, never cut: a generous reserve, as report.txt is written after the cuts */
         bp[parts.size()].fixed = coopbug::ZipEntryOverhead("report.txt") + 16384u + j.desc.size() + coopbug::kZipEndBytes;
-        coopbug::SetBudgetFloors(&bp, coopbug::kPackLimit);   /* one big log cannot cut every other log to nothing */
+        /* lot A (G16): the logs share the room the incident logs' floors leave */
+        unsigned long long incidentFloor[3] = { 0, 0, 0 }, incidentFloors = 0;
+        for (int L = 0; L < 3; ++L)
+        {
+            if (incidentAt[L] < 0) continue;
+            unsigned long long whole = 0;
+            const coopbug::BudgetPart& ib = bp[(size_t)incidentAt[L]];
+            for (size_t s = 0; s < ib.segBytes.size(); ++s) whole += ib.segBytes[s];
+            incidentFloor[L] = swincident::ReportFloor(L, whole);
+            incidentFloors += incidentFloor[L];
+        }
+        coopbug::SetBudgetFloors(&bp, coopbug::kPackLimit > incidentFloors ? coopbug::kPackLimit - incidentFloors : 0);   /* one big log cannot cut every other log to nothing */
+        for (int L = 0; L < 3; ++L) if (incidentAt[L] >= 0) bp[(size_t)incidentAt[L]].floor = incidentFloor[L];
         const coopbug::BudgetCut cut = coopbug::PlanBudget(bp, coopbug::kPackLimit);
         /* report.txt */
         std::string m;
@@ -1148,6 +1186,7 @@ void RunJob(Job& j)
         if (!haveCur) m += std::string(swnames::kLog) + ": this launch's mod log could not be read\r\n";
         if (!havePrev) m += std::string(swnames::kLogPrev) + ": there is no previous launch's mod log\r\n";
         if (!haveOlder) m += std::string(swnames::kLogPrev2) + ": there is no mod log from two launches ago\r\n";
+        if (!haveIncident[0]) m += std::string(swincident::kFileName) + ": this launch's incident log could not be read\r\n";   /* lot A (G16) */
         if (!haveCrash) m += "No Kenshi crash file from the last two launches.\r\n";
         /* one line per kept launch that did not quit normally */
         if (kept.empty()) m += std::string("No kept launch that did not quit normally (") + swcrashkeep::kFolder + "/).\r\n";
@@ -1605,6 +1644,7 @@ void FillJob(Job* j)
     }
     j->log0 = LogFilePath(0); j->log1 = LogFilePath(1); j->log2 = LogFilePath(2); j->crashFolders = swcrashkeep::CrashFolders(GameFolder(), FolderOfPath(j->log0), coop::KenshiSaveRoot());   /* T-1374: and Kenshi's save root, where its crash zip goes */
     for (int L = 0; L < 3; ++L) { j->logStart[L] = LogPartPath(L, cooplogrot::kPartStart); j->logMiddle[L] = LogPartPath(L, cooplogrot::kPartPrev); }
+    for (int L = 0; L < 3; ++L) j->incident[L] = IncidentLogPath(L);   /* lot A 2026-12-08 (G16): the incident logs of the last three launches */
     j->serverLog = Runs(coopreport::kStepServerLog) ? Widen(UiServerLogPath()) : std::wstring();   /* T-1457: not on a switched-off game */
     {   /* T-1488 (log only): whether this report carries a world server log - there is one only when this launch started the world
            server (ui.cpp, g_nbLogPath) - and the day that file was last written (no path); one line a report, the first 20 a launch */
@@ -1751,11 +1791,13 @@ void ThreadTick()
 const unsigned long long kThreadCurLogCap = 5000000ull;   /* the current log's share of the upload (compressed); the previous log takes the rest */
 const unsigned long long kThreadSlack = 200000ull;        /* room for report.txt, the zip's own bytes and the form's lines */
 const unsigned long long kThreadStartLogCap = 1500000ull; /* T-1485: this launch's opening part's share (compressed), after the current log's */
+const unsigned long long kThreadIncidentLogCap = 1000000ull;   /* lot A 2026-12-08 (G16): this launch's incident log's share (compressed), right after the current log's */
 struct ThreadJob
 {
     std::string name, info, url, labelHex;
     std::wstring log0, log1;
     std::wstring logStart0;   /* T-1485: this launch's opening part (.start, the first 2 MB), when its log grew past that */
+    std::wstring incident0;   /* lot A 2026-12-08 (G16): this launch's incident log (the proof lines, never cut in its middle) */
     unsigned long long thread;
     unsigned int askId, fromSlot;
     int relayMode;
@@ -1814,6 +1856,15 @@ void ThreadUploadRun(const ThreadJob& t)
     if (haveCur) coopbug::PackLogNewest(raw, &cur, kThreadCurLogCap);
     const unsigned long long curBytes = coopbug::PackBytes(cur, 0) + sizeof(coopbug::kFinalBlock);
     unsigned long long room = coopbug::kPackLimit - kThreadSlack - (curBytes < coopbug::kPackLimit - kThreadSlack ? curBytes : coopbug::kPackLimit - kThreadSlack);
+    /* lot A 2026-12-08 (G16): this launch's incident log next - the proof lines the cut of the log's middle cannot delete */
+    coopbug::LogPack inc;
+    const bool haveInc = !t.incident0.empty() && ReadTail(t.incident0, coopbug::kRawLogWindow, &raw, &inc.rawTotal, &inc.rawDropped, 0);
+    if (haveInc)
+    {
+        coopbug::PackLogNewest(raw, &inc, room < kThreadIncidentLogCap ? room : kThreadIncidentLogCap);
+        const unsigned long long incBytes = coopbug::PackBytes(inc, 0) + sizeof(coopbug::kFinalBlock);
+        room = incBytes < room ? room - incBytes : 0;
+    }
     /* T-1485 (owner 1912): this launch's opening part next (the load, the first [TOWNLINK] lines - F2104), before the previous launch's
        log, which takes what is left; at most kThreadStartLogCap compressed (the part is 2 MB of text at most) */
     const bool haveStart = !t.logStart0.empty() && ReadTail(t.logStart0, coopbug::kRawLogWindow, &raw, &start.rawTotal, &start.rawDropped, 0);
@@ -1831,11 +1882,12 @@ void ThreadUploadRun(const ThreadJob& t)
     std::vector<coopbug::ZipEntry> es;
     es.push_back(coopbug::ZipEntry());   /* report.txt, filled in below */
     const std::string startName = cooplogrot::PartName(std::string(swnames::kLog), 0, cooplogrot::kPartStart);
-    const coopbug::LogPack* packs[3] = { &cur, &start, &prev };
-    const bool have[3] = { haveCur, haveStart, havePrev };
-    const char* names[3] = { swnames::kLog, startName.c_str(), swnames::kLogPrev };
-    const char* whats[3] = { "this launch's mod log", "this launch's mod log, its opening part (the first 2 MB of that launch)", "the previous launch's mod log" };
-    for (int k = 0; k < 3; ++k)
+    const coopbug::LogPack* packs[4] = { &cur, &start, &prev, &inc };
+    const bool have[4] = { haveCur, haveStart, havePrev, haveInc };
+    const char* names[4] = { swnames::kLog, startName.c_str(), swnames::kLogPrev, swincident::kFileName };
+    const char* whats[4] = { "this launch's mod log", "this launch's mod log, its opening part (the first 2 MB of that launch)", "the previous launch's mod log",
+                             "this launch's incident log (every Error line and every proof line, never cut in its middle)" };
+    for (int k = 0; k < 4; ++k)
     {
         if (!have[k])
         {   /* T-1485: no opening part = this launch's log is still under 2 MB (all of it is in the current log) */
@@ -1895,6 +1947,7 @@ void ThreadUploadLaunch(const coopbug::LogThread& lt, unsigned int fromSlot, con
     t->labelHex = coopbug::LabelHex(lt.label);
     t->log0 = LogFilePath(0); t->log1 = LogFilePath(1);
     t->logStart0 = LogPartPath(0, cooplogrot::kPartStart);   /* T-1485: absent (not read) while this launch's log is under 2 MB */
+    t->incident0 = IncidentLogPath(0);   /* lot A 2026-12-08 (G16): this launch's incident log */
     t->thread = lt.thread; t->askId = lt.askId; t->fromSlot = fromSlot;
     coop::ReportDoors(); coop::ReportBuild();   /* as an answer does: the door totals and the building set ([TOWNLINK] / [POWER] REPORT, the farm totals; T-1485) go into the log it uploads */
     const uintptr_t h = _beginthreadex(NULL, 0, &ThreadUploadMain, t, 0, NULL);

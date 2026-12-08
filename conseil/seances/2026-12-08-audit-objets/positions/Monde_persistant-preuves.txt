@@ -1,0 +1,165 @@
+# Extraits de journaux de l'hôte gardés par le siège Monde persistant le 2026-12-08 vers 15:42 (la rotation efface les parties du milieu).
+# Lignes coupées à 400 caractères. Fichier d'origine en tête de chaque ligne.
+
+## A. Escouades mortes rebâties après un DELETE ignoré (même seconde)
+shared_wastelands_log.prev.txt:9667.660 KenshiCoop: [STORE] heartbeat writer re-judged: squad 'Holy Nation Outlaws_65719' (context platoon 1) LIFTED - this game runs most of its people, this game writes it; deciding=5 runHere=5 topOtherSlot=-1 topOther=0; its copy is stamped current at the newest record (writtenAt=1796738356, written by slot 1) so its heartbeat, sleep write and wipe-out mark are n
+shared_wastelands_log.prev.txt:9695.733 KenshiCoop: [STORE] heartbeat writer re-judged: squad 'Holy Nation Outlaws_65719' (context platoon 1) DROPPED to foreign - slot 1 runs most of its people, that game writes it; deciding=5 runHere=0 topOtherSlot=1 topOther=5 (hbForeignLifted=362 hbForeignDropped=484 hbLiftStamped=29)
+shared_wastelands_log.prev.txt:9696.539 KenshiCoop: [STORE] group 'Holy Nation Outlaws_65719' has no living members - released to the engine (decision 28)
+shared_wastelands_log.prev.txt:9696.539 KenshiCoop: [STORE] KEPT worldId=Holy Nation Outlaws_65719 - the game discarded a squad that lost living people another game runs (would have been: mod-removal keep): no delete is sent, its record stays and its runner writes it (otherRun[kept] on the REPORT)
+shared_wastelands_log.prev.txt:9698.531 KenshiCoop: [STORE] group 'Bandits Affamés_416' has no living members - released to the engine (decision 28)
+shared_wastelands_log.prev.txt:9700.211 KenshiCoop: [STORE] DISCARD-DELETE worldId=Bandits Affamés_416 - the game discarded a squad born not kept at its area unload (sent after its hand-over: nobody took its people); no town loss, no deleted mark; sent=1 (birth[discardSent] on the REPORT)
+shared_wastelands_log.prev.txt:9712.324 KenshiCoop: [STORE] DELETE Bandits Affamés_416 older than the record here (1796738738 < 1796738738) - ignored
+shared_wastelands_log.prev.txt:9738.358 KenshiCoop: [STORE] DELETE Holy Nation Outlaws_65719 older than the record here (1796738733 < 1796738733) - ignored
+shared_wastelands_log.prev.txt:11304.440 KenshiCoop: [STORE] CREATED sleeping squad worldId=Bandits Affamés_416 squad='46046-rebirth.mod' faction='1305-gamedata.base' platoon=0x1796B4D78 states=1 at -65964.4,1303.7,9293.7 state0x22=0x2B54FD3E8 id='11847-quick.save-INGAME' platoon stringID='Bandits Affamés_416' squad template='46046-rebirth.mod' content file='' sleeps at -65964.4,1303.7,9293.7 se
+shared_wastelands_log.prev.txt:11304.440 KenshiCoop: [STORE] SWEEP worldId=Bandits Affamés_416 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11304.441 KenshiCoop: [STORE] CREATED sleeping squad worldId=Holy Nation Outlaws_65719 squad='42019-rebirth.mod' faction='42022-rebirth.mod' platoon=0x1796B4B68 states=1 at -66981.3,1426.6,9444.5 state0x22=0x25863FEF0 id='11848-quick.save-INGAME' platoon stringID='Holy Nation Outlaws_65719' squad template='42019-rebirth.mod' content file='' sleeps at -66981.3,1426.6,
+shared_wastelands_log.prev.txt:11304.441 KenshiCoop: [STORE] SWEEP worldId=Holy Nation Outlaws_65719 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11304.450 KenshiCoop: [STORE] group 'Holy Nation Outlaws_65719' has no living members - released to the engine (decision 28)
+shared_wastelands_log.prev.txt:11304.450 KenshiCoop: [STORE] group 'Bandits Affamés_416' has no living members - released to the engine (decision 28)
+shared_wastelands_log.prev.txt:11319.071 KenshiCoop: [STORE] heartbeat writer re-judged: squad 'Holy Nation Outlaws_65719' (context platoon 0) LIFTED - this game runs most of its people, this game writes it; deciding=5 runHere=5 topOtherSlot=-1 topOther=0 (hbForeignLifted=371 hbForeignDropped=495 hbLiftStamped=29)
+shared_wastelands_log.prev.txt:11355.148 KenshiCoop: [STORE] unload-emptied squad worldId=Holy Nation Outlaws_65719 - the engine's own unload removed its members before its destroy, so the destroy is the discard (birth unloadEmptied[discardByIt] on the REPORT)
+shared_wastelands_log.prev.txt:11355.148 KenshiCoop: [STORE] DISCARD-DELETE worldId=Holy Nation Outlaws_65719 - the game discarded a squad born not kept at its area unload; no town loss, no deleted mark; sent=1 (birth[discardSent] on the REPORT)
+shared_wastelands_log.prev.txt:11372.382 KenshiCoop: [STORE] DELETED worldId=Bandits Affamés_416 (the engine's own destroy of a group we had written down) sent=1
+
+## B. Tous les DELETE ignorés (même seconde) des journaux gardés
+shared_wastelands_log.1.prev.txt:1428.483 KenshiCoop: [STORE] DELETE Chasseurs de Tech_74 older than the record here (1796681426 < 1796681426) - ignored
+shared_wastelands_log.1.prev.txt:1746.643 KenshiCoop: [STORE] DELETE Herbivore_209 older than the record here (1796681782 < 1796681782) - ignored
+shared_wastelands_log.1.start.txt:438.542 KenshiCoop: [STORE] DELETE Bandits des Poussières_394 older than the record here (1796680472 < 1796680472) - ignored
+shared_wastelands_log.1.txt:1931.676 KenshiCoop: [STORE] DELETE Herbivore_212 older than the record here (1796681948 < 1796681948) - ignored
+shared_wastelands_log.2.txt:5635.343 KenshiCoop: [STORE] DELETE Shinobi Thieves_65642 older than the record here (1796678931 < 1796678931) - ignored
+shared_wastelands_log.2.txt:5635.344 KenshiCoop: [STORE] DELETE Starving Bandits_65914 older than the record here (1796678931 < 1796678931) - ignored
+shared_wastelands_log.prev.txt:9712.324 KenshiCoop: [STORE] DELETE Bandits Affamés_416 older than the record here (1796738738 < 1796738738) - ignored
+shared_wastelands_log.prev.txt:9738.358 KenshiCoop: [STORE] DELETE Holy Nation Outlaws_65719 older than the record here (1796738733 < 1796738733) - ignored
+shared_wastelands_log.prev.txt:11327.711 KenshiCoop: [STORE] DELETE Bandits des Poussières_613 older than the record here (1796740341 < 1796740341) - ignored
+shared_wastelands_log.prev.txt:11327.711 KenshiCoop: [STORE] DELETE Bandits des Poussières_612 older than the record here (1796740339 < 1796740339) - ignored
+shared_wastelands_log.prev.txt:11327.711 KenshiCoop: [STORE] DELETE Bandits des Poussières_623 older than the record here (1796740330 < 1796740330) - ignored
+shared_wastelands_log.prev.txt:11327.729 KenshiCoop: [STORE] DELETE Herbivore_329 older than the record here (1796740323 < 1796740323) - ignored
+shared_wastelands_log.prev.txt:11372.251 KenshiCoop: [STORE] DELETE Nomades_115 older than the record here (1796740344 < 1796740344) - ignored
+shared_wastelands_log.prev.txt:11372.251 KenshiCoop: [STORE] DELETE Bandits des Poussières_622 older than the record here (1796740295 < 1796740295) - ignored
+shared_wastelands_log.prev.txt:11372.251 KenshiCoop: [STORE] DELETE Bandits Affamés_421 older than the record here (1796740314 < 1796740314) - ignored
+shared_wastelands_log.prev.txt:11523.510 KenshiCoop: [STORE] DELETE Nomades_117 older than the record here (1796740504 < 1796740504) - ignored
+shared_wastelands_log.start.txt:597.842 KenshiCoop: [STORE] DELETE Voleurs Shinobi_68 older than the record here (1796729642 < 1796729642) - ignored
+shared_wastelands_log.txt:11786.376 KenshiCoop: [STORE] DELETE Herbivore_298 older than the record here (1796740715 < 1796740715) - ignored
+
+## C. Tous les SWEEP built
+shared_wastelands_log.1.txt:2279.140 KenshiCoop: [STORE] SWEEP worldId=Bandits des Poussières_394 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.1.txt:2279.140 KenshiCoop: [STORE] SWEEP worldId=Chasseurs de Tech_74 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.1.txt:2279.141 KenshiCoop: [STORE] SWEEP worldId=Herbivore_209 built from its kept record (this game newly holds its area; sweep[built] on the REPORT)
+shared_wastelands_log.1.txt:2279.142 KenshiCoop: [STORE] SWEEP worldId=Loups_268 built from its kept record (this game newly holds its area; sweep[built] on the REPORT)
+shared_wastelands_log.2.prev.txt:4428.584 KenshiCoop: [STORE] SWEEP worldId=Western Hive_65586 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.prev.txt:5129.847 KenshiCoop: [STORE] SWEEP worldId=Herbivore_65770 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.prev.txt:5377.287 KenshiCoop: [STORE] SWEEP worldId=Bandits des Poussières_353 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:80.125 KenshiCoop: [STORE] SQUAD-WRITER SWEEP worldId=Wolves_65777 NOT BUILT - another game (slot 1) runs the squad; built here when it lets the squad go (once per squad; squadWriter[buildSkippedOtherWriter,wakeRefusedOtherWriter] on the REPORT)
+shared_wastelands_log.2.start.txt:88.092 KenshiCoop: [STORE] SWEEP worldId=Bandits Affamés_247 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:88.093 KenshiCoop: [STORE] SWEEP worldId=Bandits Affamés_264 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:88.093 KenshiCoop: [STORE] SWEEP worldId=Bandits Affamés_280 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:88.093 KenshiCoop: [STORE] SWEEP worldId=Bandits des Poussières_278 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:88.975 KenshiCoop: [STORE] SWEEP worldId=Bandits des Poussières_327 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:88.975 KenshiCoop: [STORE] SWEEP worldId=Drifters_65796 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:88.976 KenshiCoop: [STORE] SWEEP worldId=Guilde des Mercenaires_0 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:88.976 KenshiCoop: [STORE] SWEEP worldId=Molosses_0 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:89.867 KenshiCoop: [STORE] SWEEP worldId=Vagabonds_1 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.2.start.txt:90.775 KenshiCoop: [STORE] SWEEP worldId=Wolves_65777 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:10051.935 KenshiCoop: [STORE] SWEEP worldId=Vagabonds_83 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:10063.509 KenshiCoop: [STORE] SWEEP worldId=Bandits Affamés_148 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:10063.510 KenshiCoop: [STORE] SWEEP worldId=Royaume Shek_89 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:10065.071 KenshiCoop: [STORE] SWEEP worldId=Royaume Shek_7 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:10065.072 KenshiCoop: [STORE] SWEEP worldId=Royaume Shek_86 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:10065.073 KenshiCoop: [STORE] SWEEP worldId=Royaume Shek_91 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11267.078 KenshiCoop: [STORE] SWEEP worldId=Herbivore_298 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11300.439 KenshiCoop: [STORE] SWEEP worldId=Bandits Affamés_419 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11304.440 KenshiCoop: [STORE] SWEEP worldId=Bandits Affamés_416 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11304.441 KenshiCoop: [STORE] SWEEP worldId=Holy Nation Outlaws_65719 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11499.545 KenshiCoop: [STORE] SWEEP worldId=Holy Nation Outlaws_65724 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11685.041 KenshiCoop: [STORE] SWEEP worldId=Bandits Affamés_421 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11685.043 KenshiCoop: [STORE] SWEEP worldId=Bandits des Poussières_612 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11685.045 KenshiCoop: [STORE] SWEEP worldId=Bandits des Poussières_613 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11685.048 KenshiCoop: [STORE] SWEEP worldId=Bandits des Poussières_622 built from its kept record (asked again while waiting since its release: its area's holder changed or an area map came after a no-map refusal; sweep[built] on the REPORT)
+shared_wastelands_log.prev.txt:11766.613 KenshiCoop: [STORE] SWEEP worldId=Vendeurs d'Esclaves_141 built from its kept record (this game newly holds its area; sweep[built] on the REPORT)
+shared_wastelands_log.start.txt:321.355 KenshiCoop: [STORE] SWEEP worldId=Herbivore_192 built from its kept record (this game newly holds its area; sweep[built] on the REPORT)
+shared_wastelands_log.start.txt:325.374 KenshiCoop: [STORE] SWEEP worldId=Voleurs Shinobi_66 built from its kept record (this game newly holds its area; sweep[built] on the REPORT)
+shared_wastelands_log.start.txt:325.375 KenshiCoop: [STORE] SWEEP worldId=Voleurs Shinobi_68 built from its kept record (this game newly holds its area; sweep[built] on the REPORT)
+shared_wastelands_log.start.txt:326.366 KenshiCoop: [STORE] SQUAD-WRITER SWEEP worldId=Voleurs Shinobi_78 NOT BUILT - another game (slot 1) runs the squad; built here when it lets the squad go (once per squad; squadWriter[buildSkippedOtherWriter,wakeRefusedOtherWriter] on the REPORT)
+shared_wastelands_log.start.txt:380.987 KenshiCoop: [STORE] SWEEP worldId=Voleurs Shinobi_78 built from its kept record (the game that ran the squad let it go; sweep[built] on the REPORT)
+
+## E. Flux d'EMPTY (15 octets) écrites par le jeu de l'ami (owner=1), lancement du jour
+shared_wastelands_log.prev.txt:10055.190 KenshiCoop: [ZONE] RECV zone.18.34 bytes=15 writtenAt=1796738941 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:10124.554 KenshiCoop: [ZONE] RECV zone.19.34 bytes=15 writtenAt=1796739010 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:10177.002 KenshiCoop: [ZONE] RECV zone.20.34 bytes=15 writtenAt=1796739062 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:10177.018 KenshiCoop: [ZONE] RECV zone.22.34 bytes=15 writtenAt=1796739062 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11194.111 KenshiCoop: [ZONE] RECV zone.22.31 bytes=15 writtenAt=1796740080 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11263.594 KenshiCoop: [ZONE] RECV zone.19.35 bytes=15 writtenAt=1796739010 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11263.601 KenshiCoop: [ZONE] RECV zone.20.35 bytes=15 writtenAt=1796739010 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11263.607 KenshiCoop: [ZONE] RECV zone.21.35 bytes=15 writtenAt=1796739010 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11272.894 KenshiCoop: [ZONE] RECV zone.17.34 bytes=15 writtenAt=1796738880 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11272.897 KenshiCoop: [ZONE] RECV zone.17.35 bytes=15 writtenAt=1796738880 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11272.900 KenshiCoop: [ZONE] RECV zone.17.36 bytes=15 writtenAt=1796738880 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11272.919 KenshiCoop: [ZONE] RECV zone.18.36 bytes=15 writtenAt=1796738941 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11272.963 KenshiCoop: [ZONE] RECV zone.19.36 bytes=15 writtenAt=1796738941 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11519.046 KenshiCoop: [ZONE] RECV zone.16.34 bytes=15 writtenAt=1796740404 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11519.072 KenshiCoop: [ZONE] RECV zone.16.35 bytes=15 writtenAt=1796740405 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11519.097 KenshiCoop: [ZONE] RECV zone.16.36 bytes=15 writtenAt=1796740405 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11690.587 KenshiCoop: [ZONE] RECV zone.17.34 bytes=15 writtenAt=1796740747 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11690.590 KenshiCoop: [ZONE] RECV zone.17.35 bytes=15 writtenAt=1796740747 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11690.625 KenshiCoop: [ZONE] RECV zone.17.36 bytes=15 writtenAt=1796740747 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11690.670 KenshiCoop: [ZONE] RECV zone.18.34 bytes=15 writtenAt=1796740747 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11690.707 KenshiCoop: [ZONE] RECV zone.18.36 bytes=15 writtenAt=1796740748 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11690.740 KenshiCoop: [ZONE] RECV zone.19.34 bytes=15 writtenAt=1796740747 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11690.773 KenshiCoop: [ZONE] RECV zone.19.35 bytes=15 writtenAt=1796740747 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11690.776 KenshiCoop: [ZONE] RECV zone.19.36 bytes=15 writtenAt=1796740748 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11764.980 KenshiCoop: [ZONE] RECV zone.17.34 bytes=15 writtenAt=1796740748 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11764.983 KenshiCoop: [ZONE] RECV zone.17.35 bytes=15 writtenAt=1796740748 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.prev.txt:11765.004 KenshiCoop: [ZONE] RECV zone.17.36 bytes=15 writtenAt=1796740748 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k582318
+shared_wastelands_log.start.txt:712.140 KenshiCoop: [ZONE] RECV zone.19.33 bytes=15 writtenAt=1796729636 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k5823180
+shared_wastelands_log.txt:11768.068 KenshiCoop: [ZONE] RECV zone.20.34 bytes=15 writtenAt=1796740654 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k5823180f4c8
+shared_wastelands_log.txt:11768.071 KenshiCoop: [ZONE] RECV zone.20.35 bytes=15 writtenAt=1796740654 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k5823180f4c8
+shared_wastelands_log.txt:11780.480 KenshiCoop: [ZONE] RECV zone.19.36 bytes=15 writtenAt=1796740749 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k5823180f4c8
+shared_wastelands_log.txt:11780.669 KenshiCoop: [ZONE] RECV zone.18.36 bytes=15 writtenAt=1796740749 owner=1 -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k5823180f4c8
+
+## F. Rotation : parties coupées
+shared_wastelands_log.1.prev.txt:791.421 KenshiCoop: log continues: part 2 of this launch; the opening part (the first 2 MB: mods, versions, the join) is kept in shared_wastelands_log.start.txt for the whole launch; Shar
+shared_wastelands_log.1.txt:1862.266 KenshiCoop: log continues: part 3 of this launch; 0.0 MB between the opening (.start) and the previous part (.prev) were cut to keep the log under 10 MB; Shared Wastelands 0.4.6, rele
+shared_wastelands_log.2.prev.txt:2670.135 KenshiCoop: log continues: part 3 of this launch; 0.0 MB between the opening (.start) and the previous part (.prev) were cut to keep the log under 10 MB; Shared Wastelands 0.4.6,
+shared_wastelands_log.2.txt:5433.277 KenshiCoop: log continues: part 4 of this launch; 4.0 MB between the opening (.start) and the previous part (.prev) were cut to keep the log under 10 MB; Shared Wastelands 0.4.6, rele
+shared_wastelands_log.prev.txt:9658.228 KenshiCoop: log continues: part 10 of this launch; 28.0 MB between the opening (.start) and the previous part (.prev) were cut to keep the log under 10 MB; Shared Wastelands 0.4.6,
+shared_wastelands_log.txt:11766.937 KenshiCoop: log continues: part 11 of this launch; 32.0 MB between the opening (.start) and the previous part (.prev) were cut to keep the log under 10 MB; Shared Wastelands 0.4.6, rel
+
+## G. Pertes de changement de coffre de ville (compte par fichier)
+shared_wastelands_log.1.prev.txt change lost box: 284
+shared_wastelands_log.1.start.txt change lost box: 71
+shared_wastelands_log.1.txt change lost box: 161
+shared_wastelands_log.2.prev.txt change lost box: 24
+shared_wastelands_log.2.start.txt change lost box: 56
+shared_wastelands_log.2.txt change lost box: 0
+shared_wastelands_log.prev.txt change lost box: 150
+shared_wastelands_log.start.txt change lost box: 198
+shared_wastelands_log.txt change lost box: 26
+11802.567 KenshiCoop: [BOXREC] change lost box.21.31.#de1bf1af.-505457.-11637 why=area-put-away-with-no-copy - this game's change of the box will not reach the world server (boxChangeLost=3254)
+11802.567 KenshiCoop: [BOXREC] change lost box.21.31.#ea1a7ba9.-505438.-11724 why=area-put-away-with-no-copy - this game's change of the box will not reach the world server (boxChangeLost=3255)
+11803.581 KenshiCoop: [BOXREC] change lost box.21.31.#ea1a7ba9.-505590.-11727 why=area-put-away-with-no-copy - this game's change of the box will not reach the world server (boxChangeLost=3256)
+
+## D (bis). zone.19.33 : copie de 749 octets chargée (2 enregistrements), puis EMPTY publiée par l'hôte (lancement .1 du 2026-12-07)
+2356.097 KenshiCoop: [ZONE] area save zone=19.33 engineSaved=0 hasFile=0 readDue=0 live before the save: buildings listed=8 ground n=1 made=1 [549-gamedata.base x1] (engineSaved: the save container's +0x70 word, 0 = the engine had nothing to save)
+2356.097 KenshiCoop: [ZONE] kept-in-step copy NOT adopted zone.19.33: this game does not hold the area; loadAtMs=1323648336 recordLandedAtMs=1323795578 mapSinceMs=0 holder=-1 mySlot=0 recordSlot=1 recordSeq=184189 markGen=1 linkGen=1 (with a mark)
+2356.097 KenshiCoop: [ZONE] T-1351 refused copy differs from newest record zone.19.33: refused copy (writer slot 0, 15 bytes, the EMPTY mark: the area wrote nothing) vs newest record (writer slot 1, 749 bytes, 2 records); which game made each change cannot be told (no common base copy is kept); record ids and engine handles are not compared. buildings 0/0 same | state 0/0 same | doors 0/0 same | t
+2356.097 KenshiCoop: [ZONE] T-1391 own work in the refused copy of zone.19.33 since this game's loaded copy (the world's record writtenAt 1796682040 seq 183967; loaded copy (writer slot 1, 749 bytes, 2 records) vs refused copy (writer slot 0, 15 bytes, the EMPTY mark: the area wrote nothing)): none - nothing added or changed in the kinds compared; gone since the load, never counted as this game's 
+2356.097 KenshiCoop: [ZONE] T-1391 refused save of zone.19.33 lost nothing of this game's: nothing added or changed since its loaded copy in the kinds compared (zoneRefusedNothingLost=3) (holder nobody, this game slot 0, zoneOwnSaveRefused=4, zoneStaleCopyRefused=4; against the newest record: differs in ground items; said once per area per load - the counter keeps counting): [ZONE] skipped (stale 
+2356.097 KenshiCoop: [ZONE] save #97 zone.19.33 written=0
+2356.573 KenshiCoop: [ZONE] T-1391 KEPT BASE zone.19.33 cleared (it was seq 183967): no own save of the area is pending, it is not loaded here and the mirror holds the world's copy seq 184189 (the area map's sweep) - its next own save follows a load, which sets the base again (keptBaseIdleCleared=8) (keptBaseCleared=96)
+2372.435 KenshiCoop: [ZONE] FRESH ask zone=19.33 holder=none (the world server's record) haveStamp=1796682187 ask#1 (load decided)
+2372.435 KenshiCoop: [CAMP] load start area=zone.19.33 layer=not said map#2336 - this load is in force from now, file read or not (F1634; the first 150 logged, its own cap; loadStarts=93)
+2372.481 KenshiCoop: [ZONE] FRESH current zone=19.33 haveStamp=1796682187 waited=47 - the world server holds nothing newer: the copy here loads
+2372.482 KenshiCoop: [ZONE] LOAD-OVERRIDE zone.19.33 'zone/zone.19.33.zone' -> 'C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k5823180f4c861e72\zone.19.33.zone' (record writtenAt=1796682187 owner=1)
+2372.482 KenshiCoop: [ZONE] area load zone.19.33 ok=1 from the world's copy (this game's store mirror) engineRecords 0 -> 2 (the container's +0x70 word, the count the area save line calls engineSaved; -1 not plausible, -2 a fault)
+2372.500 KenshiCoop: [ZONE] swap load zone=19.33 engineHeld=0 (the area container's +0x70 word after the read of the world's copy)
+2378.618 KenshiCoop: [CAMP] HELD area zone.19.33 - the world server: this game holds the area and no other game is its camp layer (this load lays from now); kept steps 0 (heldIn=72)
+2378.618 KenshiCoop: [ZONES] T-1351 area loaded mark SET zone.19.33: this game's own map bit appeared; atMs=1323896517 (performance clock, ms - the clock the kept-in-step test compares with the record-landed time)
+2402.490 KenshiCoop: [ZONE] RESTORED zone=19.33 ground=1 spots=0 (no fresh-copy wait ended with the world's copy loaded - this label does not say which file loaded)
+2499.169 KenshiCoop: [ZONE] area save zone=19.33 engineSaved=0 hasFile=0 readDue=0 live before the save: buildings listed=8 ground n=1 made=1 [549-gamedata.base x1] (engineSaved: the save container's +0x70 word, 0 = the engine had nothing to save)
+2499.169 KenshiCoop: [ZONE] T-1391 KEPT BASE zone.19.33 kept before this game's own save - the world's copy seq 184189 writtenAt 1796682187 writer 1 (749 bytes), the content base, in the same commit of the area's state as that write (F1706); every own-work check of the area reads it (keptBaseWritten=107 empty=1 failed=0)
+2499.173 KenshiCoop: [ZONE] T-1391 kept row zone.19.33 written at once, in one commit with the save (its area state, F1706) (own save writtenAt 1796682581, SENT - kept until its echo (marked before its send, the link being up; F1680 M1: a lost echo and a quit never let the world's start-up copy replace it unchecked); base=184189; its base: the kept world copy seq 184189) - the link-up push carries
+2499.173 KenshiCoop: [ZONE] BASE zone.19.33 sent with base=184189 from load (a copy received from the world server) (writtenAt 1796682581, 15 bytes; zoneBaseLines=74)
+2499.173 KenshiCoop: [ZONE] WROTE zone.19.33 bytes=15 owner=0 from '(EMPTY: Kenshi saved nothing for this area)' -> C:\Users\dakot\AppData\Local\kenshi\Shared Wastelands\worlds\world 1\mirror-k5823180f4c861e72\zone.19.33.zone (sent)
+2499.173 KenshiCoop: [ZONE] save #106 zone.19.33 written=1
+2499.212 KenshiCoop: [CAMP] area zone.19.33 UNLOADED here (the engine's unload hook) - its load ends (read in force 1, kept steps dropped 0, unsaved pieces forgotten 0, waiting answer dropped 0; F1627 item 3; unloadsTaken=87)
+2499.238 KenshiCoop: [ZONE] T-1391 KEPT BASE zone.19.33 cleared (it was seq 184189): a newer world version (seq 184571) is the content base and the mirror file holds it (keptBaseCleared=106)

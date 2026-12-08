@@ -76,7 +76,8 @@ static swlogbudget::Gate s_rlP306Lines;   /* [PROBE] P306 drop of */
 static swlogbudget::Gate s_rlP306PickLines;   /* [PROBE] P306 pickup */
 static swlogbudget::Gate s_rlPoseLayerAllowedUnknownLogged;   /* [POSE] layer send allowed */
 static swlogbudget::Gate s_rlPoseLayerLogged;   /* [POSE] layer send */
-static swlogbudget::Gate s_rlPoseLayerNotAllowedLogged;   /* [POSE] layer pick refused */
+#include "../common/spacedlog.h"   /* lot A 2026-12-08 (G17): [POSE] layer pick refused, one full line per text per 10 minutes */
+static swspaced::Table s_spPoseLayerNotAllowed;   /* [POSE] layer pick refused */
 static swlogbudget::Gate s_rlPrisonLogged;   /* [ARREST] */
 static swlogbudget::Gate s_rlProneParkLogged;   /* [M4] STATE corrected */
 static swlogbudget::Gate s_rlRehandleRefused;   /* [M1] uid */
@@ -9954,7 +9955,7 @@ long long g_poseLayerFaults = 0;     // owner: T-307 - a layer-table read faulte
 long long g_poseLayerLogged = 0;     // owner: T-307 - '[POSE] layer send' lines printed
 const long long kPoseLayerLogLimit = 40;
 long long g_poseLayerNotAllowed = 0;  // owner: T-307 - a looped full-weight layer-1 pick refused, not started by a task (each time a character's refused name or caller type changes)
-long long g_poseLayerNotAllowedLogged = 0;   // owner: T-307 - '[POSE] layer pick refused' lines built (a character's text changed; the refilling limiter per character decides - T-1546 g)
+long long g_poseLayerNotAllowedLogged = 0;   // owner: T-307 - '[POSE] layer pick refused' lines built (a character's text changed - T-1546 g; then one line per text per 10 minutes - lot A, spacedlog.h)
 long long g_posePendingApproach = 0; // copy: an action pose waiting for the copy to reach the owner's spot (once per want)
 long long g_poseUndoneHandoff = 0;   // copy: an applied pose undone because a handoff dropped its record (POSE-b)
 long long g_poseExpired = 0;         // copy: a pose no STATE re-confirmed for 10 s - undone and dropped (POSE-b)
@@ -11316,15 +11317,21 @@ static void PoseLayerNotAllowedSeen(unsigned int uid, const char* name, int kind
     if (kind == poselayer::kCallerController) ++g_poseLayerRefusedCtl;
     else ++g_poseLayerRefusedNone;
     if (!swlogbudget::TextChanged(&g_poseLayerRefusedSaid, uid, n)) return;   /* T-1546 g fold: a line only when this character's refusal text changed */
-    int sw_qd = kLogGateDrop;   /* T-1546 d */
-    if ((sw_qd = QuietLogDecide(&s_rlPoseLayerNotAllowedLogged, "[POSE] layer pick refused", (unsigned long long)(uid), SW_UIDKEY)) == kLogGateDrop) return;
+    /* lot A 2026-12-08 (G17, src/common/spacedlog.h): the same text from ~500 characters was a quarter of the log - keyed by the
+       text (animation, starter, caller), one full line per key per 10 minutes, the lines held meanwhile counted in it;
+       g_poseLayerNotAllowed and its two splits still count every refusal */
+    unsigned int heldPose = 0, heldSpanMs = 0;
+    if (!swspaced::Pass(&s_spPoseLayerNotAllowed, swlogbudget::KeyOf(n.c_str()), ::GetTickCount(), swspaced::kGapMs, &heldPose, &heldSpanMs)) return;
     ++g_poseLayerNotAllowedLogged;
     std::string tail;
     if (kind == poselayer::kCallerController) tail = std::string(" (caller rva ") + rv + ")";
     else tail = (g_layerStartOn == 1) ? std::string(" (started before the hook, pushed out, or played from outside the game)")
                                       : std::string(" (the layer-play hook is off)");
-    RateLogOut(sw_qd, "[POSE] layer pick refused '" + std::string(name) + "' uid=" + S((long long)uid) + " started by " + who + tail
-             + " - layer 1, looped, full weight: not sent (a refuse-list starter's state, or one with no start note, is never a pose)");
+    const std::string heldWords = heldPose == 0 ? std::string()
+        : " (" + S((long long)heldPose) + " more lines like this, from any character, in the last " + S((long long)(heldSpanMs / 1000u))
+          + " s were not written: one line per animation and starter every 10 minutes)";
+    DebugLog("[POSE] layer pick refused '" + std::string(name) + "' uid=" + S((long long)uid) + " started by " + who + tail
+             + " - layer 1, looped, full weight: not sent (a refuse-list starter's state, or one with no start note, is never a pose)" + heldWords);
 }
 
 // MAIN THREAD, once per frame: one line the first time most layer-play calls came from outside the game's code - another

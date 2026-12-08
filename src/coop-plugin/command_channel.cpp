@@ -80,6 +80,8 @@ namespace coop { int ItemsTradeCursorBusy(); int ItemsTradeCloseInventory(void* 
 #include <Windows.h>
 #include "ping.h"     /* T-1393: PingTestCommand - the TEST-ONLY pingtest lever */
 #include "u8file.h"   /* UTF-8 paths through the wide Windows file calls - PathNextToDll's answer is UTF-8 */
+#include "../common/healthline.h"   /* lot A 2026-12-08 (G18): the [HEALTH] line - the loss counters by themselves */
+#include "../common/squadorigin.h"   /* sqorigin::kLoadAgeUnknown (StoreWorldLoadAgeMs): no world running yet */
 
 #include <fstream>
 #include <sstream>
@@ -337,6 +339,43 @@ void SaveWatchTick()
     }
 }
 
+/* lot A 2026-12-08 (G18, D39): THE [HEALTH] LINE (src/common/healthline.h). The loss counters other files register (coop::HealthWatchLoss)
+   are looked at every tick: one that leaves 0 is written AT ONCE (an Error line, so it is also in the incident log), one that rises
+   again at most once a minute, and every 10 minutes of a running world the line and the [ITEMS] REPORT set (coop::ReportParity,
+   coop::ReportGround) are written with no `report` typed. MAIN THREAD. */
+struct HealthWatch { const char* name; const volatile long long* counter; long long said; };
+std::vector<HealthWatch> g_healthWatch;
+swhealth::State g_healthState;   /* zero-initialised: the first tick starts its clock */
+void HealthTick()
+{
+    bool leftZero = false, moved = false;
+    for (size_t i = 0; i < g_healthWatch.size(); ++i)
+    {
+        const long long v = *g_healthWatch[i].counter;
+        if (v > g_healthWatch[i].said) { moved = true; if (g_healthWatch[i].said == 0) leftZero = true; }
+    }
+    const int due = swhealth::Due(&g_healthState, ::GetTickCount(), leftZero, moved);
+    if (due == swhealth::kNone) return;
+    if (due == swhealth::kPeriodic && StoreWorldLoadAgeMs() == sqorigin::kLoadAgeUnknown) return;   /* no world running: nothing to say */
+    std::vector<const char*> names;
+    std::vector<long long> values;
+    for (size_t i = 0; i < g_healthWatch.size(); ++i)
+    {
+        const long long v = *g_healthWatch[i].counter;
+        names.push_back(g_healthWatch[i].name);
+        values.push_back(v);
+        g_healthWatch[i].said = v;
+    }
+    const std::string line = swhealth::Line(due, names.empty() ? 0 : &names[0], values.empty() ? 0 : &values[0], (int)names.size()) + LogIncidentFields();
+    if (due == swhealth::kPeriodic)
+    {
+        DebugLog(line);
+        coop::ReportParity();   /* par1: [PARITY] REPORT and [ITEMS] REPORT - the item counters with no `report` typed */
+        coop::ReportGround();   /* inv5: [GROUND] REPORT */
+    }
+    else ErrorLog(line);
+}
+
 // F176: ONE report set, called by BOTH verbs, because keeping two lists in step by hand
 // has now failed twice.
 //
@@ -404,6 +443,18 @@ void ReportEverything()
    writes. MAIN THREAD (bugreport.cpp StartJob, the REPORT A BUG window's SEND - the thread and pumps `report` runs in). */
 void ReportEverythingForReport() { ReportEverything(); coop::OwnSaveReport(); }   /* T-1401 fold (F1161 LEG P): the [OWNSAVE] line
                                                                                  too - `report` wrote it after ReportEverything, so a pack lacked it */
+
+/* lot A 2026-12-08 (G18): command_channel.h - a loss counter for the [HEALTH] line; the same counter twice is kept once. MAIN THREAD */
+void HealthWatchLoss(const char* name, const volatile long long* counter)
+{
+    if (name == 0 || counter == 0) return;
+    for (size_t i = 0; i < g_healthWatch.size(); ++i) if (g_healthWatch[i].counter == counter) return;
+    HealthWatch w;
+    w.name = name;
+    w.counter = counter;
+    w.said = 0;   /* a counter already above 0 when it is registered is said at once */
+    g_healthWatch.push_back(w);
+}
 
 std::string PathNextToDll(const char* filename)
 {
@@ -711,6 +762,7 @@ void CommandChannelTick()
     coop::TownGenTick();       // P4c: the main thread id, captured here
     coop::WorldGenTick();      /* P5c: the session flags the leaf gate reads off-thread */
     coop::ItemsTick();         /* E22a: drains the item moves the transfer detours queued, applies the ownership test and sends */
+    HealthTick();              /* lot A 2026-12-08 (G18): the [HEALTH] line - a loss counter that left 0 at once, the rest every 10 minutes */
     coop::DoorsTick();       /* E45: publishes the door changes the detours recorded and applies the holder's */
     coop::BuildTick();       /* build1-a: logs the construction events the detours queued (P082) */
     coop::SettingsTick();    /* settings1 S1: [SETTINGS]/[MODS] at the link-up and world-live edges (look only) */

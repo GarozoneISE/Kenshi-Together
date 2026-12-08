@@ -22,6 +22,7 @@
 #include "../common/sigtable.h"   /* T-63 stage 7: every row by its signature when no table matches this executable */
 #include "../common/storemeta.h"   /* coopstore::Crc32 - already offline-tested against the zip/png vectors */
 #include "../common/reportroad.h"   /* T-1457: the report road of a switched-off game - its rows and their verdict */
+#include "../common/offlist.h"   /* lot A 2026-12-08 (G19): the features switched off at start-up, grouped, in one Error line */
 
 #include "coop_log.h"
 
@@ -865,6 +866,9 @@ static int AddrInitBody()
              + " from '" + g_tablePath + "'."
              " addrVarEntries are writable globals - they have no constant bytes to compare and are NOT part of"
              " addrEntriesChecked; they ride on the other entries and on the fingerprint (build/prep-p8h.md).");
+    /* lot A 2026-12-08 (G19, TE20): after a Kenshi update a feature switched off for a missing address said in one plain Error line,
+       grouped by feature - so it is also in the incident log */
+    if (g_optMissed != 0) ErrorLog(swofflist::FeaturesOffLine(g_optMissedNames));
     return 1;
 }
 

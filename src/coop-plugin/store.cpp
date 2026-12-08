@@ -14,6 +14,7 @@
 #include "../common/uidkeep.h"   /* T-1429 s17: the members' identity numbers in the squad's own record */
 #include "../common/onebody.h"   /* one person loads once: a squad copy is not built or woken while a person its record lists stands here in another squad */
 #include "../common/ownrec.h"
+#include "../common/onebodystrip.h"   /* D27 (lot C, G15): the people already here cut out of this game's copy of a partly stale record */
 #include "../common/buildpick.h"   /* T-906: WorldKey - the building-swap pick's world key */
 #include "../common/zonerec.h"   /* T-609 part 2 (H1): a zone record is stamped max(now, last + 1) */
 #include "../common/writefail.h"   /* T-1028 (log only): why a store write failed, in words */
@@ -1629,6 +1630,10 @@ void RunHeldRebound(void* platoon)
     if (sqbirth::RunHeldOnRebind(g_otherRunHeld.count(b->second) != 0 ? 1 : 0) != 0) { g_otherRunHeld.erase(b->second); ++g_otherRunHeldRebound; }
 }
 long long g_goneDiscardRecv = 0, g_goneDiscardBitSkipped = 0, g_sleepRefusedDeletedLines = 0;   /* T-850 D2: received discards with no deleted mark set; discards dropped unapplied with no mark set; the refused put-away's lines */
+/* D05 (2026-12-08, audit lot C, guard G20): received gones taken in the second of another game's record (the rule before ignored them, and
+   the sweep rebuilt the squad); same-second discards kept against this game's own write; gones ignored as older (the server's own test);
+   the lines written for the first two (capped, ApplyRemoteGoneImpl) */
+long long g_goneSameSecondApplied = 0, g_goneOwnSameSecondKept = 0, g_goneIgnoredNewer = 0, g_goneSameSecondLines = 0;
 std::map<void*, int> g_keepVerdictOf;    /* MAIN THREAD: each bound squad's last keep verdict (squadbirth.h), so a squad is counted once per change */
 void BirthLockEnter()
 {
@@ -8169,6 +8174,42 @@ static int OneBodyJudge(const std::string& wid, std::string* who)
         ++here;
     }
     return onebody::Verdict(listRead, (int)e->size(), here);
+}
+/* D27 (2026-12-08, audit lot C, guard G15): A PARTLY STALE RECORD LOSES, IN THIS GAME'S COPY, THE PEOPLE WHO ALREADY STAND HERE
+   (onebody.h SomeHereAction). Record `wid`'s uid list read against the live bodies here as OneBodyJudge reads it; each person standing
+   here in another squad is cut out of this game's copy of the record (onebodystrip.h StripPeople: the character, its records and its
+   list entry), the file written again and read back. The world server's record is not touched, no stamp moves and nothing is sent:
+   this game builds or wakes the squad without them, and the next record its writer sends lists only the people it runs. *who names
+   the people cut (or found), *why why nothing was cut. Returns the number cut, 0 = nobody listed stands here elsewhere now, -1 = not cut
+   (the file is left as it was, or put back when the read-back differs). MAIN THREAD (the same roads as OneBodyJudge). */
+long long g_oneBodySomeStripped = 0, g_oneBodySomeCut = 0, g_oneBodySomeRefused = 0, g_oneBodySomeWakeRefused = 0, g_oneBodySomeWakeRebuild = 0;
+static int OneBodyStripHere(const std::string& wid, std::string* who, std::string* why)
+{
+    who->clear(); why->clear();
+    if (wid.empty() || IsZoneId(wid)) { *why = "not a squad record"; return -1; }
+    const std::map<std::string, Record>::const_iterator rt = g_records.find(wid);
+    if (rt == g_records.end() || rt->second.file.empty()) { *why = "no record file here"; return -1; }
+    const std::string file = rt->second.file;
+    const std::vector<uidkeep::Entry>* e = 0;
+    if (UkListOf(wid, &e) != 1 || e == 0 || e->empty()) { *why = "its members' list does not read"; return -1; }
+    std::vector<std::string> hands;
+    for (size_t i = 0; i < e->size(); ++i)
+    {
+        unsigned int bodyUid = 0; int squadRead = 0; std::string squadWid;
+        const int live = coop::OneBodyHereOf((*e)[i].uid, (*e)[i].serial, (*e)[i].type, &bodyUid, &squadRead, &squadWid);
+        if (onebody::PersonHereElsewhere(live, squadRead, (squadRead == 1 && squadWid == wid) ? 1 : 0) == 0) continue;
+        hands.push_back(coopown::HandId((int)(*e)[i].serial, (int)(*e)[i].type));
+        *who += std::string(who->empty() ? "" : "; ") + "listed uid " + N((long long)(*e)[i].uid) + " (handle S=" + N((long long)(*e)[i].serial) + ";T="
+                + N((long long)(*e)[i].type) + ") is uid " + N((long long)bodyUid) + " here, in squad '" + squadWid + "'";
+    }
+    if (hands.empty()) return 0;
+    std::vector<char> b, out, back;
+    if (!ReadFileBytes(file, &b) || b.empty()) { *why = "its file does not read"; return -1; }
+    int code = coopown::kStripOk;
+    if (onebody::StripPeople(&b[0], b.size(), hands, &out, &code) != (int)hands.size() || out.empty()) { *why = std::string("the cut refused: ") + coopown::StripWhyName(code); return -1; }
+    if (!WriteFileBytes(file, out, true)) { WriteFileBytes(file, b, true); *why = "its file could not be written" + WriteFailWhy(); return -1; }
+    if (!ReadFileBytes(file, &back) || back != out) { WriteFileBytes(file, b, true); *why = "the written file did not read back the same"; return -1; }
+    return (int)hands.size();
 }
 static int UkMemberPtrs(void** members, int n, void** out, int cap)   /* POD under SEH, no C++ object in here (C2712) */
 {
@@ -15392,7 +15433,9 @@ std::string T300Report()
         + N(g_ctxDropRemovedAsleep) + "," + N(g_ctxDropRemovedAwake) + "," + N(g_ctxDropKeptLive) + "," + N(g_ctxDropCancelled) + "," + N(g_ctxDropGaveUp) + "," + N((long long)g_ctxDrops.size())
         + " ctxRecreate[ctxRecreated,ctxRecreateSkipped,noted,notesHeld]=" + N(g_ctxRecreated) + "," + N(g_ctxRecreateSkipped) + "," + N(g_runnerWithdrewNoted) + "," + N((long long)g_runnerWithdrew.size())
         + " wakeDup[refused,removed,keptLive,gaveUp]=" + N(g_wakeDupRefused) + "," + N(g_wakeDupRemoved) + "," + N(g_wakeDupKeptLive) + "," + N(g_wakeDupGaveUp)
-        + " oneBody[checked,createRefused,wakeRefused]=" + N(g_oneBodyChecked) + "," + N(g_oneBodyCreateRefused) + "," + N(g_oneBodyWakeRefused) + SaveSplitReport() + NpcWriterReport();
+        + " oneBody[checked,createRefused,wakeRefused]=" + N(g_oneBodyChecked) + "," + N(g_oneBodyCreateRefused) + "," + N(g_oneBodyWakeRefused)
+        + " oneBodySome[stripped,cut,refused,wakeRefused,wakeRebuild]=" + N(g_oneBodySomeStripped) + "," + N(g_oneBodySomeCut) + "," + N(g_oneBodySomeRefused) + "," + N(g_oneBodySomeWakeRefused) + "," + N(g_oneBodySomeWakeRebuild)   /* D27 (lot C, G15) */
+        + SaveSplitReport() + NpcWriterReport();
 }
 /* ANOTHER platoon of `faction`'s active list (not `self`) known here under `wid` - by its notebook binding or its engine id - that runs
    people this game owns; 0 = none, *mine = that count. The whole list is walked: the first platoon under the id can be an empty copy
@@ -15822,6 +15865,33 @@ void detour_activate(void* platoon)
                         + N(g_oneBodyChecked) + "," + N(g_oneBodyCreateRefused) + "," + N(g_oneBodyWakeRefused) + ")");
             orig_activate(platoon);
             return;
+        }
+        if (ob == onebody::kRefuseSomeHere)
+        {   /* D27 (2026-12-08, audit lot C, guard G15): SOME of the people its record lists already stand here. This copy's own container
+               (built before they moved, or by the save) can still hold them, so it is not woken - the duplicate-wake road as above - and,
+               the people cut out of this game's copy of the record (OneBodyStripHere), the squad waits on the release road
+               (g_swBuildWait): when this copy's removal ends (CtxDropTick -> SwWakeDupSettled) the kept-records sweep builds it from the
+               cut record, without them. A cut that fails refuses the wake as a wholly stale record's, with no rebuild. */
+            std::string cut, why;
+            const int n = OneBodyStripHere(wid, &cut, &why);
+            const int act = onebody::SomeHereAction(ob, n);
+            if (onebody::WakeRefuseSome(worldFac, IsZoneId(wid) ? 1 : 0, ob, act) == 1)
+            {
+                ++g_oneBodySomeWakeRefused; ++g_oneBodyWakeRefused; ++g_wakeDupRefused; g_wakeDup.insert(platoon);
+                if (onebody::WakeSomeRebuilds(act) != 0) { ++g_oneBodySomeStripped; g_oneBodySomeCut += n; ++g_oneBodySomeWakeRebuild; g_swBuildWait.insert(wid); }
+                else ++g_oneBodySomeRefused;
+                Pod q; q.unloaded = 0;
+                const int marked = (ReadPod(platoon, &q) && Plaus(q.unloaded) && MarkReadPod(q.unloaded) == 1) ? 1 : 0;
+                WakeDupQueue(platoon, wid);
+                WakeDupLine("[STORE] WAKE of '" + wid + "' (" + P(platoon) + ") refused - ONEBODY: " + onebody::VerdictName(ob) + " - "
+                            + (onebody::WakeSomeRebuilds(act) != 0 ? N((long long)n) + " cut out of this game's copy of the record (" + cut + "): built again from it by the sweep, without them"
+                                                                   : "NOT cut (" + why + "; " + who + "): not built again in this world")
+                            + "; NOT woken, " + (marked != 0 ? "marked read" : "the read mark FAILED") + ", put on ice and destroyed next tick, the record kept"
+                            + " (oneBodySome[stripped,cut,refused,wakeRefused,wakeRebuild]=" + N(g_oneBodySomeStripped) + "," + N(g_oneBodySomeCut) + "," + N(g_oneBodySomeRefused)
+                            + "," + N(g_oneBodySomeWakeRefused) + "," + N(g_oneBodySomeWakeRebuild) + ")");
+                orig_activate(platoon);
+                return;
+            }
         }
     }
     if (g_on && g_dirReady)
@@ -42150,6 +42220,23 @@ static int CreateUnknownSquad(const Record& r, const char* road)
                          + "; the record is kept, its copy is not made in this world (oneBody[checked,createRefused,wakeRefused]=" + N(g_oneBodyChecked) + "," + N(g_oneBodyCreateRefused) + "," + N(g_oneBodyWakeRefused) + ")");
             return sqwreg::kCreateFailed;
         }
+        if (ob == onebody::kRefuseSomeHere)
+        {   /* D27 (2026-12-08, audit lot C, guard G15): SOME of the people it lists already stand here - built without them (cut out of this
+               game's copy of the record, the file LoadPod reads below), never with them; a cut that fails is not built in this world (the
+               record is kept, nothing is removed). Each case named on its line. */
+            std::string cut, why;
+            const int n = OneBodyStripHere(r.worldId, &cut, &why);
+            const int act = onebody::SomeHereAction(ob, n);
+            if (act == onebody::kSomeStripped) { ++g_oneBodySomeStripped; g_oneBodySomeCut += n; }
+            else if (act == onebody::kSomeRefused) { ++g_oneBodySomeRefused; ++g_oneBodyCreateRefused; }
+            if (act != onebody::kSomeWhole)
+                if (const int sw_d = ST_RATE("[STORE] ONEBODY some", r.worldId))
+                    StSay(sw_d, "[STORE] ONEBODY worldId=" + r.worldId + " (" + std::string(road) + "): " + onebody::VerdictName(ob) + " - " + onebody::SomeHereName(act)
+                             + (act == onebody::kSomeStripped ? " - " + N((long long)n) + " cut: " + cut : " - " + why + " (" + who + ")")
+                             + " (oneBodySome[stripped,cut,refused,wakeRefused,wakeRebuild]=" + N(g_oneBodySomeStripped) + "," + N(g_oneBodySomeCut) + "," + N(g_oneBodySomeRefused)
+                             + "," + N(g_oneBodySomeWakeRefused) + "," + N(g_oneBodySomeWakeRebuild) + ")");
+            if (onebody::SomeHereBuilds(act) == 0) return sqwreg::kCreateFailed;
+        }
     }
     /* P7f (review-p6z C-1), site 1 of 5. `Plaus(ou)` CANNOT FAIL - F034 established the GameWorld is a static
        inside the exe image and is non-null from preload, so it never told the title screen from a live game.
@@ -43783,7 +43870,29 @@ void ApplyRemoteGoneImpl(const std::string& worldId, long long stamp, const char
     if (EngineWritesBlocked()) StoreNoteRecordArrivedNoWorld("RECORD_GONE");   /* P7f (review-p6z C-1), P7p (review-p7f H-1/M-1): the ARRIVAL detector, on the shared predicate. Not a refusal - the guards below are what make it safe */
     if (!g_dirReady) return;
     std::map<std::string, Record>::iterator it = g_records.find(worldId);
-    if (it != g_records.end() && sqbirth::GoneIgnoredAsOlder(discard, it->second.writtenAt, stamp) != 0) { DebugLog("[STORE] DELETE " + worldId + " older than the record here (" + N(stamp) + " < " + N(it->second.writtenAt) + ") - ignored"); return; }
+    if (it != g_records.end())
+    {   /* D05 (2026-12-08, audit lot C, guard G20): THE WORLD SERVER FORWARDS A GONE ONLY ONCE IT HAS APPLIED IT, so the game takes the
+           server's own test (sqbirth::GoneFromServerVerdict) - before, a discard in the second of another game's record was ignored here
+           while the server erased the record, and the kept-records sweep built the squad again and published it back (bandits back with
+           their gear). The one exception kept: a discard in the second of this game's OWN write - this game's copy lives on. */
+        const int ownWrite = (g_mySlot >= 0 && it->second.owner == g_mySlot) ? 1 : 0;
+        const int gv = sqbirth::GoneFromServerVerdict(discard, it->second.writtenAt, stamp, ownWrite);
+        const bool oldRuleIgnored = sqbirth::GoneIgnoredAsOlder(discard, it->second.writtenAt, stamp) != 0;   /* the rule before D05, for the count and the line only */
+        if (gv == sqbirth::kGoneIgnoreNewer) { ++g_goneIgnoredNewer; DebugLog("[STORE] DELETE " + worldId + " older than the record here (" + N(stamp) + " < " + N(it->second.writtenAt) + ") - ignored"); return; }
+        if (gv == sqbirth::kGoneIgnoreOwnWrite || oldRuleIgnored)
+        {
+            if (gv == sqbirth::kGoneIgnoreOwnWrite) ++g_goneOwnSameSecondKept; else ++g_goneSameSecondApplied;
+            if (g_goneSameSecondLines < 200)
+            {
+                ++g_goneSameSecondLines;
+                DebugLog("[STORE] DELETE " + worldId + (discard != 0 ? std::string(" (discard)") : std::string(" (death)")) + " in the same second as the record here (stamp " + N(stamp)
+                         + ", record writtenAt " + N(it->second.writtenAt) + " written by slot " + N((long long)it->second.owner) + ", this game slot " + N((long long)g_mySlot) + "): "
+                         + sqbirth::GoneFromServerName(gv) + (gv == sqbirth::kGoneApply ? " - the record goes here too, the sweep cannot build it again (before: ignored here, erased on the world server)" : "")
+                         + " (goneSameSecond[applied,ownKept,ignoredNewer]=" + N(g_goneSameSecondApplied) + "," + N(g_goneOwnSameSecondKept) + "," + N(g_goneIgnoredNewer) + "; the first 200 logged)");
+            }
+            if (gv == sqbirth::kGoneIgnoreOwnWrite) return;
+        }
+    }
     const std::string factionName = it != g_records.end() ? it->second.factionName : std::string();
     /* T-850 D2: A DISCARD IS NOT A DEATH. Another game put its copy away at an area unload (born not kept): the entry, record and mirror
        file go, but no permanent deleted mark - a living copy of the squad here (another game's people put it away later) is written
@@ -44340,6 +44449,7 @@ void ReportStore()
              + " shellKept[kept,wakeRefused,otherRunner,neverOwn,sameIdPair,diedSent,ownLived,ownLivedCapFull]=" + N(g_shellKept) + "," + N(g_shellWake) + "," + N(g_shellOther) + "," + N(g_shellNeverOwn)
              + "," + N(g_shellPair) + "," + N(g_shellDiedSent) + "," + N((long long)g_ownLivedHere.size()) + "," + N(g_ownLivedCapFull)   /* T-850 fold 2 */
              + " goneDiscard[recvNoMark,dropNoMark]=" + N(g_goneDiscardRecv) + "," + N(g_goneDiscardBitSkipped)   /* T-850 D2 */
+             + " goneSameSecond[applied,ownKept,ignoredNewer]=" + N(g_goneSameSecondApplied) + "," + N(g_goneOwnSameSecondKept) + "," + N(g_goneIgnoredNewer)   /* D05 (lot C, G20) */
              + " noId=" + N(g_noId) + " saveFailed=" + N(g_saveFailed) + " loadFailed=" + N(g_loadFailed) + " faults=" + N(g_faults)
              + " | T296 state[created0x22,createRefused,createOdd,copyFaults,stray,tracked,trackedWakes,trackedOurs,trackedChanged,trackedOutside,scanned,scanFaults,inside,moved,moveFailed,outside,reloadRefused,after[outside,inside,moved,faults],forgotten]=" + N(g_stCreated22) + "," + N(g_stCreateRefused) + "," + N(g_stCreateOdd) + "," + N(g_stCopyFaults) + "," + N(g_stStray) + "," + N((long long)g_stCreated.size()) + "," + N(g_stTrackedWakes) + "," + N(g_stTrackedOurs) + "," + N(g_stTrackedChanged) + "," + N(g_stTrackedOutside) + "," + N(g_stScanned) + "," + N(g_stScanFaults) + "," + N(g_stInside) + "," + N(g_stMoved) + "," + N(g_stMoveFailed) + "," + N(g_stOutside) + "," + N(g_stReloadRefused) + ",[" + N(g_stAfterOutside) + "," + N(g_stAfterInside) + "," + N(g_stAfterMoved) + "," + N(g_stAfterFaults) + "]," + N(g_stForgotten) + " createPos[set,setFault,agree,odd]=" + N(g_stCreatePosSet) + "," + N(g_stCreatePosFault) + "," + N(g_stCreatePosAgree) + "," + N(g_stCreatePosOdd)
              + " | B10 canonWriteAttempted=" + N(g_canonWriteAttempted) + " indexReadOnly=1"

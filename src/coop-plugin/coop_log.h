@@ -28,6 +28,17 @@ void DebugLog(const char* message);
 void ErrorLog(const std::wstring& message);
 void ErrorLog(const std::string& message);
 void ErrorLog(const char* message);
+/* lot A 2026-12-08 (G16): THE INCIDENT LOG (src/common/incidentlog.h). Beside the mod log, shared_wastelands_incidents.txt receives a
+   copy of every Error line and of every line kept as proof (swincident::IsIncidentLine: items that can be lost or doubled, areas,
+   squads, crashes, [LOGCUT] where the mod log lost its middle); it is never cut in its middle (16 MB ceiling a launch), it rotates
+   with the mod log (the last 3 launches kept) and a bug report carries all three. IncidentLog: a line written to the mod log (as
+   DebugLog) AND to the incident log whatever its text - for a proof line no rule names, never behind a cap. IncidentLogPath:
+   launch `copy`'s incident log (0 = this launch), "" when the DLL's folder cannot be read. LogIncidentFields: " incidentLines=<n>
+   incidentBytes=<n> incidentDropped=<lines past the ceiling>" for a report line. ANY THREAD. */
+void IncidentLog(const std::string& message);
+void IncidentLog(const char* message);
+std::wstring IncidentLogPath(int copy);
+std::string LogIncidentFields();
 /* T-1374 (crashwatch.cpp): the [CRASH] line, written from inside a crash handler - no allocation, no C runtime call, one
    WriteFile, the log lock taken only if it comes free within about 50 ms. The caller's buffer `buf` (cap bytes) holds the
    line's text (textLen bytes) after kCrashLinePrefixGap free bytes, which take the "Error <time> KenshiCoop: " prefix; CRLF

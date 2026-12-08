@@ -43672,6 +43672,7 @@ void t_t1401c_no_screen()
                                    { "coop::ReportFarm", "../coop-plugin/farm.cpp", "void ReportFarm()" },
                                    { "coop::ReportBuild", "../coop-plugin/build.cpp", "void ReportBuild()" },   /* T-1485 */
                                    { "LogPartPath", "../coop-plugin/coop_log.cpp", "std::wstring LogPartPath(int copy, int part)" },   /* T-1485 */
+                                   { "IncidentLogPath", "../coop-plugin/coop_log.cpp", "std::wstring IncidentLogPath(int copy)" },   /* lot A 2026-12-08 (G16) */
                                    { "cooplogrot::PartName", "../common/logrotate.h", "S PartName(const S& name, int n, int part)" } };   /* T-1485 */
         const char* screen[] = { "MyGUI", "Widget", "g_st =", "g_st=", "g_caption", "g_sh.", "Finish(", "SetPhase(", "Notice", "Toast", "Popup", "Chat",
                                  "Overlay", "Hud", "MessageBox", "UiShow", "ShowMessage", "Caption" };
@@ -55937,11 +55938,20 @@ const TestRow kTests[] =
     , { "gz_power_wiring", t_gz_power_wiring }   /* gz-power: the plugin's wiring */
     , { "gz_power_own_nowhere", t_gz_power_own_nowhere }   /* gz-power (3): the owner's own piece out of 'Nowhere' to its area town */
     , { "gz_power_job_check", t_gz_power_job_check }   /* gz-power (4): the [JOBS] shift-job line */
+    , { "gz_jobkeep_match", t_gz_jobkeep_match }   /* gz-jobkeep: the remembered job and building told apart from new ones */
+    , { "gz_jobkeep_gone", t_gz_jobkeep_gone }   /* gz-jobkeep: a job that left its character - forgotten or kept pending */
+    , { "gz_jobkeep_pending", t_gz_jobkeep_pending }   /* gz-jobkeep: a pending job - wait, restore, refuse, expire */
+    , { "gz_jobkeep_wiring", t_gz_jobkeep_wiring }   /* gz-jobkeep: the plugin's wiring */
     , { "gz_theft_judge", t_gz_theft_judge }   /* gz-theft: which take from an NPC box another game writes is rolled */
     , { "gz_theft_outcome", t_gz_theft_outcome }   /* gz-theft: caught refused, not caught taken and marked */
     , { "gz_theft_thief_side", t_gz_theft_thief_side }   /* gz-theft: the thief's game leaves the roll to the box's writer */
     , { "gz_theft_roll_entry", t_gz_theft_roll_entry }   /* gz-theft: the roll's entry, its prologue, the slot check */
     , { "gz_theft_wiring", t_gz_theft_wiring }   /* gz-theft: the plugin's wiring */
+    , { "gz_packtake_add_end", t_gz_packtake_add_end }   /* gz-packtake: where a taken item's add ends */
+    , { "gz_packtake_settle", t_gz_packtake_settle }   /* gz-packtake: the settle follows the add */
+    , { "gz_packtake_lines", t_gz_packtake_lines }   /* gz-packtake: the lines' caps */
+    , { "gz_packtake_watch", t_gz_packtake_watch }   /* gz-packtake: the watch's verdicts */
+    , { "gz_packtake_wiring", t_gz_packtake_wiring }   /* gz-packtake: the plugin's wiring */
     , { "gz_respawn_share_need", t_gz_respawn_share_need }   /* gz-respawn: the 60% share's missing count */
     , { "gz_respawn_barman_case", t_gz_respawn_barman_case }   /* gz-respawn: the report's bar squad, and each reason */
     , { "gz_respawn_matches_marker", t_gz_respawn_matches_marker }   /* gz-respawn: the explanation picks exactly what the marker picks */
@@ -55951,6 +55961,41 @@ const TestRow kTests[] =
     , { "gz_respawn_keeper_non_trader", t_gz_respawn_keeper_non_trader }   /* gz-respawn keeper rule: a non-trader group is unchanged */
     , { "gz_respawn_keeper_refusals", t_gz_respawn_keeper_refusals }   /* gz-respawn keeper rule: budget and sight refusals still apply */
     , { "gz_respawn_keeper_off_list", t_gz_respawn_keeper_off_list }   /* gz-respawn keeper rule: the off-list case */
+    , { "gz_respawn_keeper_due", t_gz_respawn_keeper_due }   /* gz-respawn keeper walk: the 1-day delay and the 2-hour look */
+    , { "gz_respawn_keeper_home", t_gz_respawn_keeper_home }   /* gz-respawn keeper walk: a player in or in front of the home building */
+    , { "gz_respawn_keeper_walk", t_gz_respawn_keeper_walk }   /* gz-respawn keeper walk: what the walk does with a keeper-dead group */
+    , { "lotc_gone_server_verdict", t_lotc_gone_server_verdict }   /* G20 (D05): the game takes a forwarded gone as the world server did */
+    , { "lotc_gone_sweep_scene", t_lotc_gone_sweep_scene }   /* G20 (D05): the nine logged squads are no longer kept for the sweep */
+    , { "lotc_gone_wiring", t_lotc_gone_wiring }   /* G20 (D05): the plugin's wiring */
+    , { "lotc_onebody_some_action", t_lotc_onebody_some_action }   /* G15 (D27): a partly stale record built or woken without the people here */
+    , { "lotc_onebody_cage_scene", t_lotc_onebody_cage_scene }   /* G15 (D27): one bandit of three caged elsewhere - never twice */
+    , { "lotc_onebody_strip_bytes", t_lotc_onebody_strip_bytes }   /* G15 (D27): the cut on the record's bytes, all or nothing */
+    , { "lotc_onebody_wiring", t_lotc_onebody_wiring }   /* G15 (D27): the plugin's wiring */
+    , { "lotc_hire_wiring", t_lotc_hire_wiring }   /* D29: a hire promise released with no DONE is counted */
+    , { "lotb_bench_clean", t_lotb_bench_clean }   /* lot B / G8: the two-game bench, no fault */
+    , { "lotb_bench_confirm_lost", t_lotb_bench_confirm_lost }   /* G8: a lost CONFIRM - escrow held, handed back, no copy */
+    , { "lotb_bench_confirm_late", t_lotb_bench_confirm_late }   /* G8: a late CONFIRM - the late yes is placed */
+    , { "lotb_bench_placed_lost", t_lotb_bench_placed_lost }   /* G8: a lost PLACED - re-sent at link-up */
+    , { "lotb_bench_placed_twice", t_lotb_bench_placed_twice }   /* G8: a PLACED twice - a counted duplicate answer */
+    , { "lotb_bench_add_fails", t_lotb_bench_add_fails }   /* G8: a failed add goes back */
+    , { "lotb_bench_putback_refused", t_lotb_bench_putback_refused }   /* G8: refused put-backs - the ground after three */
+    , { "lotb_bench_give_confirm_lost", t_lotb_bench_give_confirm_lost }   /* G8: a give's lost CONFIRM - the REVOKE undoes it */
+    , { "lotb_bench_give_request_late", t_lotb_bench_give_request_late }   /* G8: a give's late REQUEST - the second REVOKE */
+    , { "lotb_bench_long_drop", t_lotb_bench_long_drop }   /* G8: a long link drop; a move on a down link refused */
+    , { "lotb_bench_ten_meat", t_lotb_bench_ten_meat }   /* G8: the ten meat of 2026-12-08, all placed and three failed */
+    , { "lotb_bench_sees_the_defect", t_lotb_bench_sees_the_defect }   /* G8: the bench goes red on a yes without an add */
+    , { "lotb_bench_d6_double_not_loss", t_lotb_bench_d6_double_not_loss }   /* G8: D6 - a counted double, never a loss */
+    , { "lotb_bench_known_revoke_lost", t_lotb_bench_known_revoke_lost }   /* G8 KNOWN: a lost REVOKE leaves an uncounted double */
+    , { "lotb_bench_sweep", t_lotb_bench_sweep }   /* G8: 450 seeded runs - never a loss, every double named */
+    , { "lota_incident_rules", t_lota_incident_rules }   /* G16: which lines are proof lines; an Error line always */
+    , { "lota_incident_survives_cut", t_lota_incident_survives_cut }   /* G16: a proof line cut from the mod log is in the incident log */
+    , { "lota_incident_ceiling", t_lota_incident_ceiling }   /* G16: the incident log is never cut in its middle */
+    , { "lota_incident_names", t_lota_incident_names }   /* G16: the last three launches' incident logs, their room in a report */
+    , { "lota_incident_budget", t_lota_incident_budget }   /* G16: a big report keeps the incident logs whole */
+    , { "lota_incident_wiring", t_lota_incident_wiring }   /* G16: coop_log.cpp writes and rotates it, bugreport.cpp sends it */
+    , { "lota_pose_quiet", t_lota_pose_quiet }   /* G17: [POSE] layer pick refused, one line per text per 10 minutes */
+    , { "lota_health", t_lota_health }   /* G18: [HEALTH] at once when a loss counter leaves 0, else every 10 minutes */
+    , { "lota_off_list", t_lota_off_list }   /* G19: the features switched off, grouped in one Error line */
 };
 
 }   /* namespace suite */

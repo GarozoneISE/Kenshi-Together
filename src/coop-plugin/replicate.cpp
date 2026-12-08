@@ -6203,11 +6203,23 @@ static bool PlanIssuePod(void* orders, int type, const unsigned char* hb, const 
     __try { ((OrdersReceiver*)orders)->issueOrder((TaskType)type, *(const hand*)hb, *loc, false, false); return true; }   /* appended: no 'clear old orders' */
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-static bool PlanAddJobPod(void* orders, int type, const unsigned char* hb, const float* spot)
+static bool PlanAddJobPod(void* orders, int type, const unsigned char* hb, const float* spot, bool permanent = false)
 {
     if (kPlanAddJob == 0) return false;
-    __try { ((PlanAddJobFn)coop::AddrAbs(kPlanAddJob))(orders, type, hb, spot, false); return true; }   /* false: a held job (+0x70), not a permanent one */
+    __try { ((PlanAddJobFn)coop::AddrAbs(kPlanAddJob))(orders, type, hb, spot, permanent); return true; }   /* false (the plan's road): a held job (+0x70), not a permanent one */
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+/* gz-jobkeep (src/common/gzjobkeep.h; build.cpp BdJobKeepTick), MAIN THREAD: a standing job given back to this game's own character
+   through the engine's addJob - the building's own hand, spot = its position, permanent (the standing list a Shift job lands in).
+   1 = the engine's call returned (the caller reads it back), 0 = addJob not bound, no order system, no hand, or a fault. */
+int JobKeepAddStanding(::Character* c, int type, void* building, const float* spot)
+{
+    if (c == 0 || building == 0 || spot == 0 || kPlanAddJob == 0 || !PlausibleObj(c)) return 0;
+    const char* ts = PlanOrdersOf(c);
+    if (ts == 0) return 0;
+    unsigned char hb[kPlanHandBytes];
+    if (!SafeObjectHand(building, hb)) return 0;
+    return PlanAddJobPod((void*)ts, type, hb, spot, true) ? 1 : 0;
 }
 /* T-1482 review rounds 2-3: the verdict of one entry BEFORE any engine call, computed once per take in PlanTakeBack. carrying: this
    character's carry, read at the take before any emptying; lifting: the target of a kept 0xD5 earlier in the queue (0 none). */

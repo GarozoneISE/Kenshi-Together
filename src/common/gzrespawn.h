@@ -14,8 +14,10 @@
 // statement for statement, so its picks are exactly MarkerPass's - the suite checks that), the missing count the 60% share needs,
 // and whether a line is worth saying. MarkerWhy changes nothing that is picked: the rule, the budget and the 120-hour period stay
 // the game's (and towns2's). The KEEPER RULE further down is the one addition the owner approved (2026-12-07): a resident trader
-// group whose keeper is dead is picked too, inside the same budget, period and refusals.
+// group whose keeper is dead is picked too. Since 2026-12-08 (THE KEEPER WALK, further down) it has its own cadence and sight rule.
 #include "townrebuild.h"
+#include <cstdlib>
+#include <cstdio>
 
 namespace gzrespawn {
 
@@ -116,14 +118,12 @@ inline int SayNotPicked(int why, int engineMarked)
 
 // ---- THE KEEPER RULE (owner decision 2026-12-07 - NOT the game's rule) ------------------------------------------------------------
 // A resident TRADER group (its squad template's "is trader" = 1) none of whose living members is made from one of its template's
-// "leader" entries has lost its keeper (the barman, the shop keeper), even if its guards live. The 5-day walk picks it too, as if the
-// marker had: the group is rebuilt whole from its recipe through towns2's own sleep-and-wake (the guards and the stock re-roll as the
-// template says). Everything else stays: only the holder walks, every 120 in-game hours; the town is not dead; the group is counted,
-// whole and not a slave group; the town's regrow budget must have room for its missing count (at least 1: the keeper); and the walk's
-// refusals after a pick (coopt2::GroupVerdict: dead, asleep, none alive, uniques, sub-squads, jailed, carried, player, not held,
-// sight within coopt2::kSightUnits) and the not-run-here rule apply unchanged. The rule runs AFTER the marker's pass, from its final
-// total, on the groups the marker and the engine did not pick: the 60% rule's picks and every other group's outcome are unchanged.
-// Patrols are never picked by it.
+// "leader" entries has lost its keeper (the barman, the shop keeper), even if its guards live. Such a group is rebuilt whole from its
+// recipe through towns2's own sleep-and-wake (the guards and the stock re-roll as the template says). The group is counted, whole and
+// not a slave group, the town is not dead, and the walk's refusals after a pick (coopt2::GroupVerdict: dead, asleep, none alive,
+// uniques, sub-squads, jailed, carried, player, not held) and the not-run-here rule apply unchanged. Patrols are never picked by it.
+// KeeperOne / KeeperPass below are the 2026-12-07 form (inside the 5-day walk, from the marker's final budget total); since 2026-12-08
+// the rule runs in its OWN walk (THE KEEPER WALK, at the end of this header) - KeeperDeadWhy is the shared fact test.
 enum KeeperWhy
 {
     kKpPicked = 0,       // picked by the keeper rule
@@ -172,13 +172,11 @@ inline int IsLeaderList(const char* name, unsigned long long len)
 // its living count still lost him)
 inline int KeeperNeed(const coopt2::MarkIn& g) { const int m = g.orig - g.living; return m > 0 ? m : 1; }
 
-// One resident node. *total grows by KeeperNeed on a pick (the next group sees the smaller room); *room (may be 0) = the room it saw.
-inline int KeeperOne(const coopt2::MarkIn& g, const KeeperFacts& k, int resident, int townDead, int alreadyPicked, float budget, int* total, int* room)
+// The rule's fact test for one group, budget aside: kKpPicked = the keeper is dead and the group may be rebuilt by the rule; else the
+// first test that failed (townDead, notCounted, notWhole, slaveGroup, notTrader, noLeaderEntry, unread, asleep, keeperLives).
+inline int KeeperDeadWhy(const coopt2::MarkIn& g, const KeeperFacts& k, int townDead)
 {
-    if (room != 0) *room = BudgetRoom(budget, *total);
-    if (resident == 0) return kKpNotResident;
     if (townDead != 0) return kKpTownDead;
-    if (alreadyPicked != 0) return kKpAlreadyPicked;
     if (g.counted == 0) return kKpNotCounted;
     if (g.whole == 0) return kKpNotWhole;
     if (g.canRefresh == 0) return kKpSlaveGroup;
@@ -190,6 +188,18 @@ inline int KeeperOne(const coopt2::MarkIn& g, const KeeperFacts& k, int resident
     if (k.awake == 0) return kKpAsleep;
     if (k.keeperLiving < 0) return kKpUnread;
     if (k.keeperLiving > 0) return kKpKeeperLives;
+    return kKpPicked;
+}
+
+// One resident node. *total grows by KeeperNeed on a pick (the next group sees the smaller room); *room (may be 0) = the room it saw.
+inline int KeeperOne(const coopt2::MarkIn& g, const KeeperFacts& k, int resident, int townDead, int alreadyPicked, float budget, int* total, int* room)
+{
+    if (room != 0) *room = BudgetRoom(budget, *total);
+    if (resident == 0) return kKpNotResident;
+    if (townDead != 0) return kKpTownDead;
+    if (alreadyPicked != 0) return kKpAlreadyPicked;
+    const int w = KeeperDeadWhy(g, k, 0);
+    if (w != kKpPicked) return w;
     const int need = KeeperNeed(g);
     if (need > (int)(budget - (float)*total)) return kKpBudgetShort;
     *total += need;
@@ -221,11 +231,162 @@ inline int KeeperSayNotPicked(int why) { return (why == kKpBudgetShort || why ==
 // THE CASE THAT CANNOT BE SETTLED OFFLINE: the engine may take a group out of its town's lists when its leader dies (the population
 // manager's remove 0x795F90; townrebuild.h). The walk reads only the lists, so it would never see that group. The plugin therefore also
 // looks at every AWAKE group whose home town (Ownerships+0x30) is this town: one that is on neither list, is a trader group and has
-// lost its keeper is NOT rebuilt - the engine no longer counts it as the town's, its budget and declared-dead state are not the town's
-// to judge - and is logged as such (counted offList). 1 = such a group.
+// lost its keeper. 1 = such a group. Since 2026-12-08 the keeper walk (below) rebuilds it the same way as a listed one - the mark and
+// the engine's own sleep-and-wake need no list (setupCheck 0x4FF040 consumes the mark at the wake, list or not) - with every refusal
+// (a group the engine declared dead, +0x1F0, is refused by GroupVerdict: the engine is done with it). No list entry is written: the
+// mod knows no engine call that adds a group to a town's list, and the lists are the engine's hash containers.
 inline int OffListKeeperLost(int homeIsTown, int onLists, const KeeperFacts& k)
 {
     return (homeIsTown != 0 && onLists == 0 && k.trader == 1 && k.leaderEntries > 0 && k.awake == 1 && k.keeperLiving == 0) ? 1 : 0;
+}
+
+// ---- THE KEEPER WALK (owner decisions 2026-12-08) -----------------------------------------------------------------------------------
+// The report: players are always in the Hub, and its dead keepers never came back - the keeper rule ran only inside the 5-day walk,
+// and that walk refuses any pick with a player within coopt2::kSightUnits (500 m: the whole town). Now:
+// 1. SIGHT: a keeper pick waits only while a PLAYER CHARACTER (this game's own or a copy of another player's) stands INSIDE the group's
+//    home building or JUST IN FRONT of it (KeeperNearHome): the building's box (Building+0x27C, its world Ogre box: centre, half-size)
+//    on the ground plane, each half-size held within [kKeeperHomeMinHalf, kKeeperHomeMaxHalf], grown by kKeeperHomeMarginUnits on
+//    every side; a box not loaded yet reads as a circle of kKeeperHomeNoBoxUnits around the building's position. A group with no
+//    home building keeps the full sight rule (coopt2::kSightUnits). Every other pick (the 60% marker, the engine's mark) keeps the
+//    full sight rule, unchanged.
+// 2. DELAY: the holder notes the in-game hour a group is first seen keeper-dead (per group id, in its memory) and rebuilds it once
+//    kKeeperDelayHours have passed and the conditions hold (KeeperDue); it looks every kKeeperCheckHours in-game hours per town
+//    (KeeperCheckDue). A rebuild asked and not seen to bring the keeper back is not asked again before another kKeeperDelayHours.
+// 3. OFF-LIST groups (OffListKeeperLost) go the same road.
+// THE BUDGET IS NOT APPLIED to the keeper walk: the rebuild restores the group to its own recipe (never more people than the group
+// had), and the marker's room arithmetic (the residents' budget against the living of BOTH lists) can be below the keeper's need in a
+// town with many patrols, which would hold the keeper back for good. The room is still computed and said on the lines.
+const double kKeeperDelayHours = 24.0;          // 1 in-game day after the death is first noticed
+const double kKeeperDelayMaxHours = 24.0;       // the TEST lever's ceiling (`townres keeperdelay <hours>`)
+const double kKeeperCheckHours = 2.0;           // the keeper walk's look, per town
+const float  kKeeperHomeMarginUnits = 50.0f;    // 5 m around the box: the doorway, the porch, the step in front (10 units = 1 m)
+const float  kKeeperHomeMinHalf = 50.0f;        // a box under 5 m half-size reads as 5 m (a stall)
+const float  kKeeperHomeMaxHalf = 600.0f;       // a box over 60 m half-size is not one building's: held at 60 m
+const float  kKeeperHomeNoBoxUnits = 250.0f;    // 25 m around the building's position while its box is not loaded
+
+// 1 = the building's box (centre x,y,z, half-size x,y,z) is a real one: every half-size above 0 and finite, the centre finite
+inline int KeeperBoxReal(const float* box)
+{
+    if (box == 0) return 0;
+    for (int i = 0; i < 6; ++i) if (!(box[i] == box[i]) || box[i] > 1.0e7f || box[i] < -1.0e7f) return 0;
+    return (box[3] > 0.0f && box[4] > 0.0f && box[5] > 0.0f) ? 1 : 0;
+}
+inline float KeeperHalf(float h) { return h < kKeeperHomeMinHalf ? kKeeperHomeMinHalf : (h > kKeeperHomeMaxHalf ? kKeeperHomeMaxHalf : h); }
+
+// The home test: 1 = a player character stands in or in front of the home building (or the player table could not be read whole:
+// np < 0 - read as there); 0 = none; -1 = no home building (hasB 0): the caller keeps the full sight rule. box may be 0 (not read).
+inline int KeeperNearHome(const float* plx, const float* plz, int np, int hasB, float bx, float bz, const float* box)
+{
+    if (hasB == 0) return -1;
+    if (np < 0) return 1;
+    if (KeeperBoxReal(box) != 0)
+    {
+        const float hx = KeeperHalf(box[3]) + kKeeperHomeMarginUnits, hz = KeeperHalf(box[5]) + kKeeperHomeMarginUnits;
+        for (int i = 0; i < np; ++i)
+        {
+            const float dx = plx[i] - box[0], dz = plz[i] - box[2];
+            if (dx <= hx && dx >= -hx && dz <= hz && dz >= -hz) return 1;
+        }
+        return 0;
+    }
+    return coopt2::WithinAny(plx, plz, np, &bx, &bz, 1, kKeeperHomeNoBoxUnits) != 0 ? 1 : 0;
+}
+
+// 1 = the town's keeper walk looks now: forced (the TEST verb), never looked, the clock went back, or kKeeperCheckHours passed
+inline int KeeperCheckDue(double lastCheck, double now, int forced)
+{
+    if (now < 0.0) return 0;
+    if (forced != 0 || lastCheck < 0.0 || now < lastCheck) return 1;
+    return (now - lastCheck >= kKeeperCheckHours) ? 1 : 0;
+}
+
+// Where a keeper-dead group stands on its delay. since: the hour it was first seen keeper-dead (-1 = not yet); lastAsk: the hour its
+// last rebuild was asked (-1 = never); delay: kKeeperDelayHours (or the TEST lever's)
+enum KeeperDueStep { kKdFirst = 0, kKdClockBack, kKdTooSoon, kKdRetryWait, kKdDue, kKdSteps };
+inline const char* KeeperDueName(int s)
+{
+    static const char* const n[kKdSteps] = { "firstSeen", "clockBack", "tooSoon", "retryWait", "due" };
+    return (s >= 0 && s < kKdSteps) ? n[s] : "?";
+}
+inline int KeeperDue(double since, double lastAsk, double now, double delay)
+{
+    if (since < 0.0) return kKdFirst;
+    if (now < since) return kKdClockBack;
+    if (now - since < delay) return kKdTooSoon;
+    if (lastAsk >= 0.0 && now >= lastAsk && now - lastAsk < delay) return kKdRetryWait;
+    return kKdDue;
+}
+// The hours left before a group is due (0 when due)
+inline double KeeperHoursLeft(double since, double lastAsk, double now, double delay)
+{
+    double left = 0.0;
+    if (since >= 0.0 && now >= since && now - since < delay) left = delay - (now - since);
+    if (lastAsk >= 0.0 && now >= lastAsk && now - lastAsk < delay && delay - (now - lastAsk) > left) left = delay - (now - lastAsk);
+    return left;
+}
+
+// What the keeper walk does with a keeper-dead group. dueStep: KeeperDue; verdict: coopt2::GroupVerdict with `seen` from the home
+// test (only read when due - pass coopt2::kNotMarked otherwise); asleepAct: coopt2::AsleepAct for an asleep group (else kQueue).
+enum KeeperAct { kKaRebuild = 0, kKaMarkAsleep, kKaFirstSeen, kKaTooSoon, kKaRetryWait, kKaPlayerHome, kKaRefused, kKaClockBack, kKaActs };
+inline const char* KeeperActName(int a)
+{
+    static const char* const n[kKaActs] = { "rebuild", "markAsleep", "firstSeen", "tooSoon", "retryWait", "playerHome", "refused", "clockBack" };
+    return (a >= 0 && a < kKaActs) ? n[a] : "?";
+}
+inline int KeeperActOf(int dueStep, int verdict, int asleepAct)
+{
+    if (dueStep == kKdFirst) return kKaFirstSeen;
+    if (dueStep == kKdClockBack) return kKaClockBack;
+    if (dueStep == kKdTooSoon) return kKaTooSoon;
+    if (dueStep == kKdRetryWait) return kKaRetryWait;
+    if (verdict == coopt2::kQueue) return kKaRebuild;
+    if (verdict == coopt2::kSeen) return kKaPlayerHome;
+    if (verdict == coopt2::kAsleep) return asleepAct == coopt2::kQueue ? kKaMarkAsleep : kKaRefused;
+    return kKaRefused;
+}
+// 1 = the group's noted hour is kept after this walk: the keeper is still dead (kKpPicked), or it cannot be told now (asleep,
+// unread); 0 = dropped (the keeper lives, the group is no longer the rule's, or the town is dead)
+inline int KeeperKeepNote(int keeperWhy)
+{
+    return (keeperWhy == kKpPicked || keeperWhy == kKpAsleep || keeperWhy == kKpUnread) ? 1 : 0;
+}
+
+// An in-game hour as "hour 1234.50 (day 51 10:30)" - day = whole days since hour 0 (the line says when the death was noticed)
+inline std::string KeeperHourText(double h)
+{
+    if (!(h == h) || h < 0.0) return "hour ?";
+    const long long day = (long long)(h / 24.0);
+    const double inDay = h - (double)day * 24.0;
+    int hh = (int)inDay, mm = (int)((inDay - (double)hh) * 60.0 + 0.5);
+    if (mm >= 60) { mm -= 60; ++hh; }
+    if (hh >= 24) { hh = 23; mm = 59; }
+    char b[80];
+    _snprintf(b, sizeof(b) - 1, "hour %.2f (day %lld %02d:%02d)", h, day, hh, mm);
+    b[sizeof(b) - 1] = 0;
+    return std::string(b);
+}
+
+// TEST-ONLY lever `townres keeperdelay <hours 0-24> | keeperdelay show` (args without the verb word): 1 = set (*hours), 2 = show,
+// 0 = not this lever's words or a bad number. Players never change it: kKeeperDelayHours.
+inline int KeeperDelayParse(const std::string& args, double* hours)
+{
+    std::string t[3]; int n = 0;
+    {
+        std::string cur;
+        for (size_t i = 0; i <= args.size(); ++i)
+        {
+            const char ch = (i < args.size()) ? args[i] : ' ';
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') { if (!cur.empty()) { if (n < 3) t[n] = cur; ++n; cur.clear(); } }
+            else cur += ch;
+        }
+    }
+    if (n != 2 || t[0] != "keeperdelay") return 0;
+    if (t[1] == "show") return 2;
+    char* end = 0;
+    const double h = strtod(t[1].c_str(), &end);
+    if (end == t[1].c_str() || *end != 0 || !(h == h) || h < 0.0 || h > kKeeperDelayMaxHours) return 0;
+    *hours = h;
+    return 1;
 }
 
 }   // namespace gzrespawn

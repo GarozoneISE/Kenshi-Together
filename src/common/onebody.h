@@ -57,4 +57,38 @@ inline const char* VerdictName(int v)
          : "built";
 }
 
+// D27 (2026-12-08, audit lot C, guard G15): A PARTLY STALE RECORD IS BUILT WITHOUT THE PEOPLE WHO ALREADY STAND HERE, NEVER WITH THEM.
+// Refuses and WakeRefuse above still build or wake a record where only some listed people stand elsewhere - built whole, it gave each
+// of them a second body (a bandit of three caged in squad B, his old squad A's record listing all three). The people already here are
+// now cut out of THIS game's copy of the record (onebodystrip.h StripPeople, the load's own strip: the character, its records and its
+// entry in the members' list) before the copy is built; the world server's record is not touched and nobody is removed from the world.
+// stripResult: what the cut answered - the number of people cut (> 0, every one named), 0 = nobody listed stands here elsewhere now
+// (the judge and the cut read the bodies a moment apart), -1 = not cut (the file did not read, the list or a character did not strip,
+// the write or its read-back failed: the file is left as it was).
+enum { kSomeWhole = 0, kSomeStripped = 1, kSomeRefused = 2 };
+inline int SomeHereAction(int verdict, int stripResult)
+{
+    if (verdict != kRefuseSomeHere) return kSomeWhole;   // kBuild (whole, as before); kRefuseAllHere is Refuses' answer, before this
+    if (stripResult > 0) return kSomeStripped;
+    if (stripResult == 0) return kSomeWhole;
+    return kSomeRefused;                                 // not cut: not built - one person loads once comes before the squad loading whole
+}
+// 1 = the build goes on (whole or stripped), 0 = not built in this world (the record is kept; the next world load decides again)
+inline int SomeHereBuilds(int action) { return action == kSomeRefused ? 0 : 1; }
+// The wake of a world NPC squad's sleeping copy whose record is partly stale: the copy's own container (made before the cut, or by the
+// save) can still hold the person, so the copy is not woken (the duplicate-wake road: marked read, no body built, put on ice, no gone
+// mark) and the squad is built again from the cut record by the kept-records sweep (rebuild 1). A cut that failed refuses the wake as
+// a wholly stale record's (rebuild 0). Not a player's, peer's or stand-in's squad, not an area record. 1 = refuse this wake.
+inline int WakeRefuseSome(int worldFaction, int zone, int verdict, int action)
+{
+    return (worldFaction == 1 && zone == 0 && verdict == kRefuseSomeHere && action != kSomeWhole) ? 1 : 0;
+}
+inline int WakeSomeRebuilds(int action) { return action == kSomeStripped ? 1 : 0; }
+inline const char* SomeHereName(int action)
+{
+    return action == kSomeStripped ? "built without the people already here (cut out of this game's copy of the record)"
+         : action == kSomeRefused ? "NOT built: the people already here could not be cut out of this game's copy of the record"
+         : "built whole";
+}
+
 }   // namespace onebody

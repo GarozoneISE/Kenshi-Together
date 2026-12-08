@@ -23,6 +23,7 @@
 #include "../common/crashkeep.h"   /* a launch that did not quit normally, kept in the crashes folder at the next start */
 #include "../common/crashline.h"   /* T-1374: the [CRASH] line's own pieces - its time written with no C runtime call */
 #include "../common/winrecords_read.h"   /* T-1344: how that launch ended, from Windows' own records - one more [CRASHKEEP] line */
+#include "../common/incidentlog.h"   /* lot A 2026-12-08 (G16): the incident log - the proof lines, never cut in the middle */
 #include <vector>
 
 namespace
@@ -52,11 +53,23 @@ namespace
         volatile LONG   rolling;      /* 1 while one copy renames */
         volatile LONG   openingCut;   /* 1 once the opening part is .start */
         volatile LONG   parts;        /* parts begun after the opening one (the current part is number parts + 1) */
+        /* lot A 2026-12-08 (G16): the incident log's count, and when the parts began (ms since the first log call), so the
+           incident log can say which time a cut of the middle deleted */
+        volatile LONG64 incBytes;     /* bytes in this launch's incident log */
+        volatile LONG64 incLines;     /* incident lines written */
+        volatile LONG64 incDropped;   /* incident lines past its ceiling (still in the mod log) */
+        volatile LONG   incFull;      /* 1 once the ceiling's note was written */
+        volatile LONG64 prevStartMs;  /* when the .prev part began */
+        volatile LONG64 curStartMs;   /* when the current part began */
     };
     LogShared  g_ownShared;           /* zero-initialised: used when the mapping cannot be made */
     LogShared* g_shared = 0;          /* guarded by g_lock (the pointer); the block itself by its own interlocked fields */
     LONG       g_myGen  = 0;          /* guarded by g_lock: the gen this copy's handle was opened at */
     wchar_t    g_logName[2048];       /* guarded by g_lock: the current part's full path, "" until the file opened once */
+    /* lot A 2026-12-08 (G16): THE INCIDENT LOG (src/common/incidentlog.h), beside the mod log - guarded by g_lock */
+    HANDLE     g_incFile  = INVALID_HANDLE_VALUE;
+    int        g_incState = 0;        /* 0 = not open yet (the next incident line tries again), 1 = open */
+    int        g_incHeadSaid = 0;     /* 1 once this copy wrote the file's first line */
 
     void EnsureLock()
     {
@@ -569,6 +582,9 @@ namespace
         std::wstring names[cooplogrot::kLogKeep][cooplogrot::kPartKinds];
         for (int n = 0; n < (int)cooplogrot::kLogKeep; ++n)
             for (int k = 0; k < (int)cooplogrot::kPartKinds; ++k) names[n][k] = cooplogrot::PartName(name, n, k);
+        /* lot A 2026-12-08 (G16): each launch's incident log moves with its mod log */
+        std::wstring incNames[cooplogrot::kLogKeep];
+        for (int n = 0; n < (int)cooplogrot::kLogKeep; ++n) incNames[n] = swincident::FileOfLaunch(folder, n);
         std::wstring dir = folder;
         if (dir.size() > 3 && (dir[dir.size() - 1] == L'\\' || dir[dir.size() - 1] == L'/')) dir.erase(dir.size() - 1);
 
@@ -635,6 +651,18 @@ namespace
                     if (prevPart) prevMoved = -1;
                 }
             }
+        /* lot A 2026-12-08 (G16): the incident logs, the same way - the oldest deleted, each one place older, oldest first */
+        if (!::DeleteFileW(incNames[last].c_str()))
+        {
+            err = ::GetLastError();
+            if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) NoteRotateStep("delete", incNames[last], NULL, err);
+        }
+        for (int n = last - 1; n >= 0; --n)
+        {
+            if (::MoveFileExW(incNames[n].c_str(), incNames[n + 1].c_str(), MOVEFILE_REPLACE_EXISTING)) continue;
+            err = ::GetLastError();
+            if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) NoteRotateStep("rename", incNames[n], &incNames[n + 1], err);
+        }
         ::ReleaseMutex(m);
         /* m is deliberately never closed: a later copy's CreateMutexW must find it */
         /* copy 1 is the previous launch now: it is judged, and kept in the crashes folder when it did not quit normally - but not
@@ -730,6 +758,68 @@ namespace
         if (g_shared != 0) ::InterlockedExchangeAdd64(&g_shared->bytes, (LONG64)written);
     }
 
+    /* ---- lot A 2026-12-08 (G16): THE INCIDENT LOG (src/common/incidentlog.h) ---- */
+
+    /* Caller holds g_lock. Opens this launch's incident log beside the mod log (appending: the start-up rotation moved the
+       previous launch's away; when it could not, nothing is emptied) and writes its first line once per copy of this DLL. A
+       failed open is not remembered: the next incident line tries again. Logs nothing. May throw std::bad_alloc (the name). */
+    void IncidentOpen(const char* timeStr)
+    {
+        if (g_incState != 1)
+        {
+            if (g_logName[0] == 0) return;   /* the mod log never opened: its folder is not known yet */
+            const std::wstring logName(g_logName);
+            const std::wstring::size_type slash = logName.find_last_of(L"\\/");
+            if (slash == std::wstring::npos) return;
+            const std::wstring name = swincident::FileOfLaunch(logName.substr(0, slash + 1), 0);
+            HANDLE h = ::CreateFileW(name.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h == INVALID_HANDLE_VALUE) return;
+            g_incFile = h;
+            g_incState = 1;
+        }
+        if (g_incHeadSaid) return;
+        g_incHeadSaid = 1;
+        char head[640];
+        _snprintf_s(head, sizeof(head), _TRUNCATE,
+                    "%s KenshiCoop: [INCIDENT] the incident log of this launch: every Error line and every line kept as proof (items that "
+                    "can be lost or doubled, areas, squads, crashes, where the mod log lost its middle), never cut in its middle (at most "
+                    "%llu MB); the whole log is %s; Shared Wastelands %s, %s\r\n",
+                    timeStr, swincident::kMaxBytes / (1024ull * 1024ull), "shared_wastelands_log.txt", modversion::kName, LogBuildLabel());
+        DWORD written = 0;
+        ::WriteFile(g_incFile, head, (DWORD)strlen(head), &written, NULL);
+        LogShared* s = g_shared != 0 ? g_shared : &g_ownShared;
+        ::InterlockedExchangeAdd64(&s->incBytes, (LONG64)written);
+    }
+
+    /* Caller holds g_lock. One incident line (already formatted with its time and CRLF) into the incident log, under its ceiling:
+       past it one note says so and the later lines stay in the mod log alone (counted). May throw std::bad_alloc (the name). */
+    void IncidentWrite(const char* data, DWORD len, const char* timeStr)
+    {
+        IncidentOpen(timeStr);
+        if (g_incState != 1 || data == 0 || len == 0) return;
+        LogShared* s = g_shared != 0 ? g_shared : &g_ownShared;
+        const int step = swincident::Step((unsigned long long)s->incBytes, len, s->incFull != 0);
+        DWORD written = 0;
+        if (step == swincident::kStepWrite)
+        {
+            ::WriteFile(g_incFile, data, len, &written, NULL);
+            ::InterlockedExchangeAdd64(&s->incBytes, (LONG64)written);
+            ::InterlockedIncrement64(&s->incLines);
+            return;
+        }
+        ::InterlockedIncrement64(&s->incDropped);
+        if (step != swincident::kStepFullNote || ::InterlockedExchange(&s->incFull, 1) != 0) return;
+        char note[320];
+        _snprintf_s(note, sizeof(note), _TRUNCATE,
+                    "%s KenshiCoop: [INCIDENT] this incident log reached its %llu MB ceiling: the later incident lines of this launch are in "
+                    "the mod log only (counted incidentDropped)\r\n", timeStr, swincident::kMaxBytes / (1024ull * 1024ull));
+        ::WriteFile(g_incFile, note, (DWORD)strlen(note), &written, NULL);
+        ::InterlockedExchangeAdd64(&s->incBytes, (LONG64)written);
+    }
+
+    unsigned long long ElapsedMs(const LARGE_INTEGER& now);   /* defined below */
+
 #ifndef SW_DEV_BUILD
     /* THE CEILING IS THE RELEASE BUILD'S ONLY: the DEV build's log is never cut (a test readout needs the whole log). */
     /* Caller holds g_lock. Another copy cut the log (gen moved): this copy's handle may name the renamed part, so it opens the
@@ -774,9 +864,24 @@ namespace
         g_fileState = h != INVALID_HANDLE_VALUE ? 1 : 0;
         char note[512];
         note[0] = 0;
+        char cutNote[400];   /* lot A 2026-12-08 (G16): the time the cut deleted, for the incident log */
+        cutNote[0] = 0;
         if (moved)
         {
             const LONG64 had = s->bytes;
+            {   /* lot A (G16): a part replacing .prev deletes the old .prev - the lines from its start to the current part's start */
+                LARGE_INTEGER q;
+                ::QueryPerformanceCounter(&q);
+                const LONG64 nowMs = (LONG64)ElapsedMs(q);
+                const LONG64 goneBytes = s->prevBytes, goneFrom = s->prevStartMs, goneTo = s->curStartMs;
+                if (step == cooplogrot::kCeilRollPart && goneBytes > 0)
+                    _snprintf_s(cutNote, sizeof(cutNote), _TRUNCATE,
+                                "%s KenshiCoop: [LOGCUT] the mod log's lines from %lld.%03lld s to %lld.%03lld s (%.1f MB) were deleted to keep it "
+                                "under 10 MB; this incident log kept that time's Error and proof lines (above)\r\n", timeStr,
+                                goneFrom / 1000, goneFrom % 1000, goneTo / 1000, goneTo % 1000, (double)goneBytes / (1024.0 * 1024.0));
+                if (step == cooplogrot::kCeilRollPart) ::InterlockedExchange64(&s->prevStartMs, s->curStartMs);
+                ::InterlockedExchange64(&s->curStartMs, nowMs);
+            }
             if (step == cooplogrot::kCeilCutOpening) ::InterlockedExchange(&s->openingCut, 1);
             else { ::InterlockedExchangeAdd64(&s->cutBytes, s->prevBytes); ::InterlockedExchange64(&s->prevBytes, had); }
             const LONG part = ::InterlockedIncrement(&s->parts) + 1;
@@ -805,6 +910,7 @@ namespace
         }
         ::InterlockedExchange(&s->rolling, 0);
         if (g_fileState == 1 && note[0]) WriteCounted(note, (DWORD)strlen(note));
+        if (cutNote[0]) IncidentWrite(cutNote, (DWORD)strlen(cutNote), timeStr);   /* lot A (G16) */
     }
 #endif
 
@@ -855,7 +961,8 @@ namespace
        possible prefix is 6 + 20 digits + 4 = 30 characters. */
     const size_t kPrefixGap = 40;
 
-    void WriteLine(bool isError, const char* msg, size_t len)
+    /* forceIncident: lot A 2026-12-08 (G16) - IncidentLog's lines go to the incident log whatever their text */
+    void WriteLine(bool isError, const char* msg, size_t len, bool forceIncident = false)
     {
         /* 1. OUTSIDE the lock: everything that reads the caller's text. If that text is corrupt (an engine string
               that is not what it claims) and reading it faults, the fault leaves here with NO lock held - the
@@ -882,6 +989,8 @@ namespace
             return;   /* out of memory while building the line: the line is dropped, the game goes on */
         }
         const bool keeperLine = bodyAt != 0 && line.compare(bodyAt, 8, "[KEEPER]") == 0;   /* T-910: read from our own copy */
+        /* lot A 2026-12-08 (G16): a proof line also goes to the incident log - judged on our own copy, outside the lock */
+        const bool incidentLine = forceIncident || (bodyAt != 0 && swincident::IsIncidentLine(isError, line.data() + bodyAt, line.size() - bodyAt));
 
         /* 2. INSIDE the lock: only our own state. The timestamp is taken here so lines stay in time order, then
               the prefix goes into the gap and the whole line is ONE WriteFile. */
@@ -907,6 +1016,7 @@ namespace
                 _snprintf_s(ver, sizeof(ver), _TRUNCATE, "%s KenshiCoop: Shared Wastelands %s, %s\r\n", timeStr, modversion::kName,
                             LogBuildLabel());
                 WriteCounted(ver, (DWORD)strlen(ver));
+                IncidentOpen(timeStr);   /* lot A (G16): the incident log is opened with the mod log, so a [CRASH] line finds it open */
             }
             if (g_fileState == 1 && g_rotateNote[0])
             {
@@ -915,6 +1025,7 @@ namespace
                 _snprintf_s(note, sizeof(note), _TRUNCATE, "%s KenshiCoop: %s\r\n", timeStr, g_rotateNote);
                 g_rotateNote[0] = 0;
                 WriteCounted(note, (DWORD)strlen(note));
+                IncidentWrite(note, (DWORD)strlen(note), timeStr);   /* lot A (G16) */
             }
             if (g_fileState == 1 && g_crashNote[0])
             {
@@ -923,6 +1034,7 @@ namespace
                 _snprintf_s(note, sizeof(note), _TRUNCATE, "%s KenshiCoop: %s\r\n", timeStr, g_crashNote);
                 g_crashNote[0] = 0;
                 WriteCounted(note, (DWORD)strlen(note));
+                IncidentWrite(note, (DWORD)strlen(note), timeStr);   /* lot A (G16) */
             }
             if (g_fileState == 1 && g_winNote[0])
             {
@@ -931,6 +1043,7 @@ namespace
                 _snprintf_s(note, sizeof(note), _TRUNCATE, "%s KenshiCoop: %s\r\n", timeStr, g_winNote);
                 g_winNote[0] = 0;
                 WriteCounted(note, (DWORD)strlen(note));
+                IncidentWrite(note, (DWORD)strlen(note), timeStr);   /* lot A (G16) */
             }
             if (g_fileState == 1)
             {
@@ -945,6 +1058,7 @@ namespace
                 if (g_fileState == 1) CeilingBeforeWrite((DWORD)(line.size() - start), timeStr);
 #endif
                 if (g_fileState == 1) WriteCounted(line.data() + start, (DWORD)(line.size() - start));
+                if (incidentLine) IncidentWrite(line.data() + start, (DWORD)(line.size() - start), timeStr);   /* lot A (G16) */
             }
         }
         catch (...)
@@ -1014,6 +1128,12 @@ static void CrashLogWriteLine(char* buf, size_t cap, size_t textLen, bool tryLoc
         DWORD written = 0;
         ::WriteFile(g_file, buf + start, (DWORD)(n - start), &written, NULL);
         if (g_shared != 0) ::InterlockedExchangeAdd64(&g_shared->bytes, (LONG64)written);
+    }
+    if (g_incState == 1 && g_incFile != INVALID_HANDLE_VALUE)
+    {   /* lot A 2026-12-08 (G16): the [CRASH] line in the incident log too - one more WriteFile, nothing allocated */
+        DWORD incWritten = 0;
+        ::WriteFile(g_incFile, buf + start, (DWORD)(n - start), &incWritten, NULL);
+        if (g_shared != 0) ::InterlockedExchangeAdd64(&g_shared->incBytes, (LONG64)incWritten);
     }
     if (locked) ::LeaveCriticalSection(&g_lock);
 }
@@ -1286,6 +1406,31 @@ void DebugLog(const char* message)         { if (message) WriteLine(false, messa
 void ErrorLog(const std::wstring& message) { WriteWide(true, message); }
 void ErrorLog(const std::string& message)  { WriteLine(true, message.data(), message.size()); }
 void ErrorLog(const char* message)         { if (message) WriteLine(true, message, strlen(message)); else WriteLine(true, "", 0); }
+
+/* lot A 2026-12-08 (G16): coop_log.h */
+void IncidentLog(const std::string& message) { WriteLine(false, message.data(), message.size(), true); }
+void IncidentLog(const char* message)        { if (message) WriteLine(false, message, strlen(message), true); }
+
+std::wstring IncidentLogPath(int copy)
+{
+    try
+    {
+        const std::wstring folder = DllFolder();
+        if (folder.empty()) return std::wstring();
+        return swincident::FileOfLaunch(folder, copy);
+    }
+    catch (...) { return std::wstring(); }
+}
+
+std::string LogIncidentFields()
+{
+    LogShared* s = g_shared != 0 ? g_shared : &g_ownShared;
+    char b[160];
+    _snprintf_s(b, sizeof(b), _TRUNCATE, " incidentLines=%lld incidentBytes=%lld incidentDropped=%lld", (long long)s->incLines,
+                (long long)s->incBytes, (long long)s->incDropped);
+    try { return std::string(b); }
+    catch (...) { return std::string(); }
+}
 
 /* T-910: coop_log.h */
 std::string LogKeeperLinesText(unsigned long long* seen)

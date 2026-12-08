@@ -124,6 +124,7 @@ long long g_reqOut = 0, g_reqIn = 0, g_okOut = 0, g_okIn = 0, g_noIn = 0, g_done
 long long g_noOut[coophire::kNoReasonMax + 1] = { 0 };
 long long g_recruitRefused = 0, g_purseShort = 0, g_released = 0, g_factionSet = 0, g_joinedApplied = 0, g_lateOk = 0;
 long long g_cancelledLinkDown = 0, g_otherActs = 0, g_bad = 0, g_sendFailed = 0, g_ctxForgotten = 0, g_hirerGone = 0;
+long long g_okNoDoneAtLeave = 0;   /* D29 (lot C): hire promises released with their OK sent and no DONE, the asker gone (HireForgetPeer) */
 long long g_localHires = 0, g_localRefused = 0, g_testRuns = 0, g_testNoPerson = 0, g_testNoHirer = 0, g_noPeerFaction = 0;
 long long g_linesSeen = 0, g_linesPlayer = 0, g_linesLogged = 0, g_linesUnread = 0, g_setFactionFault = 0;
 volatile LONGLONG g_linesOffMain = 0;   // any thread (the detour runs wherever the engine calls it)
@@ -2894,7 +2895,14 @@ void HireForgetPeer(int slot)
     {
         if (!cooppg::PlayerGoneTakesRow(it->second.slot, slot)) { ++it; continue; }
         if (it->second.reqId == 0) { ++it; continue; }   /* T-1135 review fold 3: request id 0 is a give's promise, made at GO - the take may have happened, so it is kept (GiveForgetPeer) */
-        DebugLog("[HIRE] promise released uid=" + N(it->first) + " req=" + N(it->second.reqId) + " (the asker, slot " + N(it->second.slot) + ", left) - the person may be hired again");
+        /* D29 (2026-12-08, audit lot C): a promise still held here is an OK this game SENT whose DONE never came (Finish erases it). The
+           asker may have recruited the person and left before its DONE (a crash after its own save): if its save holds the recruit, the
+           person stands in both worlds. Not settled here (no timers, no resends - a DONE replayed after a relaunch is a later piece of
+           work); counted and named so the case is seen (okNoDoneAtLeave on the REPORT; each case logged, it is rare). */
+        ++g_okNoDoneAtLeave;
+        DebugLog("[HIRE] promise released uid=" + N(it->first) + " req=" + N(it->second.reqId) + " (the asker, slot " + N(it->second.slot) + ", left) - the person may be hired again;"
+                 " the OK was sent and no DONE came: if the asker recruited before it left (a crash after its save), this person may now stand in both worlds - check its save (okNoDoneAtLeave="
+                 + N(g_okNoDoneAtLeave) + ")");
         g_reserved.erase(it++);
     }
     for (std::map<unsigned int, JoinPend>::iterator it = g_joinPend.begin(); it != g_joinPend.end(); )   // T-980: join asks to that player end
@@ -3092,7 +3100,7 @@ void ReportHire()
              + " recruitRefused=" + N(g_recruitRefused) + " owned[held,ownerNo,take,local,engine,noticed]=" + N(g_ownedHeld) + "," + N(g_ownedOwnerNo) + ","
              + N(g_ownedTake) + "," + N(g_ownedLocal) + "," + N((long long)g_ownedEngine) + "," + N(g_ownedNoticed) + " purseShort=" + N(g_purseShort) + " released=" + N(g_released)
              + " factionSet=" + N(g_factionSet) + " joinedApplied=" + N(g_joinedApplied) + " lateOk=" + N(g_lateOk)
-             + " cancelledLinkDown=" + N(g_cancelledLinkDown) + " otherActs=" + N(g_otherActs) + " otherActTypes=[" + OtherActTypes() + "]"
+             + " cancelledLinkDown=" + N(g_cancelledLinkDown) + " okNoDoneAtLeave=" + N(g_okNoDoneAtLeave) + " otherActs=" + N(g_otherActs) + " otherActTypes=[" + OtherActTypes() + "]"
              + " pendingNow=" + N((long long)g_pending.size()) + " reservedNow=" + N((long long)g_reserved.size())
              + " | localHires=" + N(g_localHires) + " localRefused=" + N(g_localRefused) + " hirerGone=" + N(g_hirerGone)
              + " ctxForgotten=" + N(g_ctxForgotten) + " noPeerFaction=" + N(g_noPeerFaction) + " setFactionFault=" + N(g_setFactionFault)

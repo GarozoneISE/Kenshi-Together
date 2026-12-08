@@ -15,6 +15,9 @@ echo [STEP] offline suite compile %time%
 cl /nologo /MP8 /O2 /EHsc /MD /W4 /bigobj /D_CRT_SECURE_NO_WARNINGS ^
    /I ..\common ^
    test_main.cpp suite_part1.cpp suite_part2.cpp suite_part3.cpp suite_part4.cpp suite_part5.cpp suite_part6.cpp suite_part7.cpp ^
+   suite_part_lotB.cpp ^
+   suite_part_lotC.cpp ^
+   suite_part_lotA.cpp ^
    ..\common\clockmath.cpp ..\common\storemeta.cpp ..\common\addrtable.cpp ..\common\sigtable.cpp ..\common\writerladder.cpp ..\common\cfgtext.cpp ..\common\steamprobe.cpp ^
    ..\common\fileprobe.cpp ..\coop-plugin\u8file.cpp ^
    /Fecoop_test.exe ^

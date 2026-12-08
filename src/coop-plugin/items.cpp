@@ -79,6 +79,7 @@
 #include "../common/humantest.h"   /* T-1120: coophuman::ThunkTarget - a vtable slot's E9 jump stub followed to the function */
 #include "../common/itemlook.h"   /* T-1449: the [ITEMLOOK] line - its verdicts, caps and text */
 #include "../common/gztheft.h"   /* GZ-THEFT: a take from an NPC box another game writes is a theft, judged once by its writer */
+#include "../common/gzpacktake.h"   /* gz-packtake: where a taken item's add goes (a full pack: the wearer), a failed add said and put back */
 #include "../common/camplaid.h"   /* T-1429 design b: a camplaid record's refusal goes to camp.cpp */
 #include "camp.h"
 
@@ -3785,6 +3786,77 @@ int ItAddresseeRemove(void* inv, ItEntry* e)
     return 1;
 }
 
+/* ================= gz-packtake WATCH (2026-12-08): WHAT TAKES A TAKEN ITEM AWAY AGAIN, BY OBJECT IDENTITY =================
+   The reports: items taken out of the friend's box into the host's pack were built here (the add answered placed, their ledger IN lines
+   are written) and then went from the pack ("la viande vient de dépop") with no line saying why. Every object a confirmed take builds on
+   this game is remembered (pointer, the inventory it went into, the wearer's) for gzpacktake::kWatchMs. The detours note, by pointer
+   compare only (no allocation, no lock, no engine call): its destroy through GameWorld::destroy 0x798F50 (detour_tortWorldDestroy - the
+   caller's own debug text, which names every mod road), its removal from a section (this game's own guarded write - a mod road - or not:
+   the engine or the player), the engine's eat of it; and any GUARDED removal (a mod road) of another item out of a watched inventory.
+   ItemsTick says each, capped (PtWatchTick). Slots are written by the main thread at the add; the detours only OR bits in. */
+const int kPtWatchCap = 32, kPtRingCap = 16, kPtWhyCap = 64;
+struct PtWatch
+{
+    void* volatile obj;     /* the object built (compared only) */
+    void* volatile inv;     /* the inventory it went into (the pack's own, or the character's) */
+    void* volatile winv;    /* the wearer's inventory when it went into a pack, else 0 */
+    unsigned int reqId, uid, at;
+    char sid[kSidCap];
+    char where[kSecCap];
+    volatile LONG ev;       /* gzpacktake::kPw* bits */
+    volatile LONG whyTaken; /* 1 = why[] holds the destroy's text */
+    char why[kPtWhyCap];
+};
+PtWatch g_ptWatch[kPtWatchCap];
+volatile LONG g_ptWatchN = 0;      /* slots ever used (0 = the detours skip at once) */
+volatile LONG g_ptWatchNext = 0;
+struct PtRingRow { void* volatile item; void* inv; int x, y, qty; char sid[kSidCap]; char sec[kSecCap]; volatile LONG used; };
+PtRingRow g_ptRing[kPtRingCap];
+volatile LONG g_ptRingNext = 0;
+long long g_ptWatchSaid = 0, g_ptRingSaid = 0, g_ptRingLost = 0;
+/* ANY THREAD: the slot watching `obj`, -1 none. Pointer compares only. */
+int PtWatchFind(const void* obj)
+{
+    if (obj == 0 || ::InterlockedCompareExchange(&g_ptWatchN, 0, 0) == 0) return -1;
+    for (int i = 0; i < kPtWatchCap; ++i) if (g_ptWatch[i].obj == obj) return i;
+    return -1;
+}
+/* ANY THREAD: an event on a watched object (bits), and for a destroy the caller's text, copied under SEH (it may be a temporary) */
+void PtWatchNote(const void* obj, LONG bits, const char* why)
+{
+    const int i = PtWatchFind(obj);
+    if (i < 0) return;
+    if (why != 0 && ::InterlockedCompareExchange(&g_ptWatch[i].whyTaken, 2, 0) == 0)
+    {
+        __try
+        {
+            int k = 0;
+            for (; k < kPtWhyCap - 1 && why[k] != 0; ++k) g_ptWatch[i].why[k] = why[k];
+            g_ptWatch[i].why[k] = 0;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { g_ptWatch[i].why[0] = '?'; g_ptWatch[i].why[1] = 0; }
+        ::InterlockedExchange(&g_ptWatch[i].whyTaken, 1);
+    }
+    ::InterlockedOr(&g_ptWatch[i].ev, bits);
+}
+/* ANY THREAD, the guarded branch of the section remove: a mod road took `item` out of a watched inventory - noted in the ring */
+void PtWatchGuardedRemove(void* sec, void* item, const ItEntry& e)
+{
+    if (::InterlockedCompareExchange(&g_ptWatchN, 0, 0) == 0 || sec == 0) return;
+    void* inv = 0;
+    if (ItPtrPod(sec, kSecParentInv, &inv) == 0 || inv == 0) return;
+    int hit = 0;
+    for (int i = 0; i < kPtWatchCap && hit == 0; ++i) if (g_ptWatch[i].obj != 0 && (g_ptWatch[i].inv == inv || g_ptWatch[i].winv == inv)) hit = 1;
+    if (hit == 0) return;
+    const LONG n = ::InterlockedIncrement(&g_ptRingNext);
+    PtRingRow& r = g_ptRing[(unsigned int)n % (unsigned int)kPtRingCap];
+    if (::InterlockedCompareExchange(&r.used, 2, 0) != 0) { ::InterlockedIncrement64(&g_ptRingLost); return; }   /* not read yet: this one is not kept (counted) */
+    r.item = item; r.inv = inv; r.x = e.x; r.y = e.y; r.qty = e.quantity;
+    std::memcpy(r.sid, e.baseSid, kSidCap); r.sid[kSidCap - 1] = 0;
+    std::memcpy(r.sec, e.section, kSecCap); r.sec[kSecCap - 1] = 0;
+    ::InterlockedExchange(&r.used, 1);
+}
+
 // ---- the four detours ----
 // THE RULE FOR ALL FOUR: book the sighting and the thread, call the original, then - unless this is our own
 // apply echoing back - establish the owner with POD reads and ring the move. Nothing here allocates, locks,
@@ -3876,8 +3948,10 @@ char detour_secRemoveItem(void* sec, void* item)
     }
     const char r = orig_secRemoveItem(sec, item);
     ItOwnNoteSec(sec);   /* mmo1 */
+    if (ItApplying() && r != 0) { PtWatchNote(item, gzpacktake::kPwRemovedGuarded, 0); PtWatchGuardedRemove(sec, item, e); }   /* gz-packtake watch: a mod road */
     if (ItApplying()) { ::InterlockedIncrement64(&g_echoSkipped); ItGuardNoteSec(sec); return r; }
     if (r == 0) return r;                 // the section did not hold it - nothing moved
+    PtWatchNote(item, gzpacktake::kPwRemoved, 0);   /* gz-packtake watch: the engine's or the player's own move */
     ItemsLootTouch(item, kLootTouchRemove);   /* loot2c part A: a research copy leaving a section by any route (click, drag, Take All, another slot) is this player's from now on - a pointer compare, a no-op with none registered */
     if (!ItPlaus(sec)) return r;
     void* inv = 0;
@@ -4129,6 +4203,7 @@ bool detour_ccEatItem(void* ch, void* item, void* inv)
        food - most of T522's 50,033) and goes to the original, which answers false at once. */
     unsigned int uid = 0;
     if (item != 0 && !ItApplying() && ItCcIsCopy(ch, &uid) != 0) { ItCcNote(kCcEatItem, uid, ch, 1); return false; }
+    if (item != 0) PtWatchNote(item, gzpacktake::kPwEaten, 0);   /* gz-packtake watch: a taken item eaten here (the engine's own eat) */
     return orig_ccEatItem(ch, item, inv);
 }
 bool detour_ccReload(void* rc)
@@ -4789,7 +4864,20 @@ void ItRcGiveEnd(const ItRcGiveArm* a, int result)
 {
     if (a->armed == 0) return;
     const LONG hi = ::InterlockedCompareExchange(&g_ticket, 0, 0);
-    if (result != 0) { ++g_rcGiveN[kRcNotMoved]; return; }   /* refused: the engine moved nothing, or put it back itself */
+    if (result != 0)   /* refused: the engine moved nothing, or put it back itself */
+    {
+        ++g_rcGiveN[kRcNotMoved];
+        /* gz-storage (2026-12-08, LOG ONLY): the engine's own refusal was silent - its answer said, capped, so a refused deposit into
+           a teammate's resource storage names why (2 = no room: no merge and no free square). */
+        static long long s_rcRefusedSaid = 0;
+        ++s_rcRefusedSaid;
+        if (s_rcRefusedSaid <= 30 || (s_rcRefusedSaid % 50) == 0)
+            DebugLog("[ITEMS] right-click " + std::string(a->give != 0 ? "give" : "take") + " REFUSED by the engine: answer=" + N((long long)result)
+                     + " item='" + std::string(a->fe.baseSid) + "' qty=" + N((long long)a->qtyBefore) + " section=" + std::string(a->section)
+                     + " dst box=" + std::string(a->dst.box != 0 ? "yes" : "no") + " - nothing moved (rcGive notMoved " + N(g_rcGiveN[kRcNotMoved])
+                     + ", line " + N(s_rcRefusedSaid) + ")");
+        return;
+    }
     void* now = 0;
     int qa = -1;
     const int still = (ItSlotInSectionWhy(a->sec, a->x, a->y) == 1 && ItGetAtPod(a->sec, a->x, a->y, &now) == 1 && now == a->item) ? 1 : 0;
@@ -13291,6 +13379,7 @@ void detour_medEvaluate(void* medical, int a, char b)
 }
 bool detour_tortWorldDestroy(void* world, void* obj, bool justUnloaded, const char* debugInfo)
 {
+    PtWatchNote(obj, gzpacktake::kPwDestroyed, debugInfo);   /* gz-packtake watch: a taken item destroyed - the caller's own text names the road */
     const int site = TortSiteOf(_ReturnAddress());
     if (site != coopfarm::kTortSiteNone)
     {
@@ -14868,6 +14957,7 @@ int ItShowSameSidAtPod(::InventorySection* sec, int x, int y, const char* wantSi
     __except (EXCEPTION_EXECUTE_HANDLER) { same = 0; }
     return same;
 }
+int ItShowDropAtFeetPod(void* inv, void* item);   /* gz-packtake (audit lead 3): defined below, in this same unnamed namespace */
 /* MAIN THREAD, from ItCrossTransfer right after the request went out. Anything unexpected leaves today's road (the put-back stands
    until the answer) - never a half-held move. */
 void ItShowStart(ItPending* p, int dir, int isSplit, int merged, int recreated, int aiTakeOne, int keepToday, int trade,
@@ -14890,8 +14980,17 @@ void ItShowStart(ItPending* p, int dir, int isSplit, int merged, int recreated, 
         if (esc == at)   /* the engine took the whole stack instead of the units: straight back into its square, behind the guard */
         {
             if (ItShowPutGhostBackPod(srcSec, esc, src.x, src.y, undoarm::kCellJustLeft) != 1)   /* T-1266: its own square, just left (same pass) */
-                ErrorLog("[ITEMS] give " + N((long long)p->id) + ": the units' lift took the whole stack and it would not go back into its"
-                         " square - it is in no inventory now, LOST");
+            {   /* gz-packtake (audit lead 3): never left in no inventory - the engine's own add into our inventory (not guarded: it publishes
+                   where it went), else the engine's drop at the owner's feet (the ground road announces it); only both failing is LOST */
+                const int took = ItAddAnywherePod(0, srcInv, esc);
+                const int dropped = (took == 0) ? ItShowDropAtFeetPod((void*)srcInv, esc) : 0;
+                const int where = (took < 0 || dropped < 0) ? -1 : coopshow::GiveOverflowAction(took == 1 ? 1 : 0, dropped == 1 ? 1 : 0);
+                ErrorLog("[ITEMS] give " + N((long long)p->id) + ": the units' lift took the whole stack and it would not go back into its square - "
+                         + std::string(where == coopshow::kGbPack ? "put back by the engine's own add into our inventory (published)"
+                                       : where == coopshow::kGbGround ? "DROPPED at the owner's feet by the engine's own drop (the ground road announces it)"
+                                       : where < 0 ? "the engine's add or drop FAULTED - left where that left it (never destroyed or added again)"
+                                                   : "no room and no drop - it is in no inventory now, LOST"));
+            }
             return;
         }
         p->showKind = coopshow::kShowGive; p->showObj = esc; p->showUnits = units;   /* showUnits: the settle's give-back goes onto the stack first */
@@ -17106,9 +17205,14 @@ int ItOwnerGive(::Character* c, ::InventorySection* sec, const ItemMoveMsg* m, i
 // slot is taken, the first free footprint in that section is used, because this is an inventory we own.
 int ItTakerAdd(::Character* c, ::InventorySection* sec, const ItemMoveMsg* m, int x, int y,
                const std::vector<coopbag::BagRow>* bagRows = 0,   /* inv3a: a TAKE of a pack - its contents */
-               int mergeOnto = 0)   /* T-164 (owner 212): units dropped on our own matching stack join a matching stack */
+               int mergeOnto = 0,   /* T-164 (owner 212): units dropped on our own matching stack join a matching stack */
+               ::InventorySection* spillSec = 0,   /* gz-packtake: a pack destination worn by our own character - the wearer's main section */
+               int* endOut = 0,   /* gz-packtake: where it ended (gzpacktake::kAe*) */
+               void** builtOut = 0)   /* gz-packtake watch: the object placed (0 = merged into a stack, or nothing placed) */
 {
     int ok = 0;
+    if (endOut != 0) *endOut = gzpacktake::kAeNone;
+    if (builtOut != 0) *builtOut = 0;
     __try
     {
         /* review-inv6p2 MEDIUM (take): a wire-carried pack mark goes on the empty pack at create; only a local D5-2 mark after the fill */
@@ -17130,8 +17234,17 @@ int ItTakerAdd(::Character* c, ::InventorySection* sec, const ItemMoveMsg* m, in
                 if (packAfter != 0) ItOwnerApply(item, *m);   /* inv6 fold (T401): filled - now the local D5-2 mark, before the place (take) */
                 /* T-164 (owner 212): the engine's own section add merges onto a matching stack and destroys `item` (its refusal leaves
                    the item untouched - the shop's kept buys retry the same object); anything else is placed as before */
-                if (mergeOnto != 0 && sec->addItem(item, 1)) ok = 1;
-                else if (ItPlace(sec, item, x, y, 1) != 0) ok = 1;
+                /* gz-packtake: the asked square, else the section's first free square (ItPlace - no merge, never over an item), else -
+                   a pack worn by our own character only - the wearer's main section by the same rule; nothing took it: destroyed (it was
+                   never anybody's), not placed - the caller's settle puts the held copy back and PLACED ok=0 has the holder keep it */
+                const int merged = (mergeOnto != 0 && sec->addItem(item, 1)) ? 1 : 0;
+                const int placeAns = (merged != 0) ? 0 : ItPlace(sec, item, x, y, 1);
+                const int spillOk = gzpacktake::SpillAllowed(spillSec != 0 ? 1 : 0, 0, ItObj(spillSec) ? 1 : 0);
+                const int spillAns = (merged == 0 && placeAns == 0 && spillOk != 0) ? ItPlace(spillSec, item, 0, 0, 1) : 0;
+                const int end = gzpacktake::AddEnd(merged, placeAns, spillOk, spillAns);
+                if (endOut != 0) *endOut = end;
+                if (builtOut != 0 && gzpacktake::AddPlaced(end) != 0 && end != gzpacktake::kAeMerged) *builtOut = (void*)item;
+                if (gzpacktake::AddPlaced(end) != 0) ok = 1;
                 else if (coop::GameWorldPtr() != 0) coop::GameWorldPtr()->destroy(item, false, "coop MSG_ITEM_CONFIRM take could not place");
             }
         }
@@ -17937,6 +18050,11 @@ long long g_hovCharIdUnread = 0, g_hovCharAmbiguous = 0, g_hovPlacedSet = 0, g_h
    on the line's own square - possibly an identical twin stack; G4) */
 long long g_hovLateTakeLined = 0, g_hovHolderElsewhere = 0, g_hovHolderPathWait = 0, g_hovInElsewhere = 0, g_hovLookScanUnread = 0,
           g_hovTwinElsewhere = 0;
+/* gz-packtake (gzpacktake.h): takerAddFailed - a confirmed take whose add on our side placed nothing (said, put back on the holder);
+   takerAddWearer - a pack destination with no free square, placed in the wearer's own inventory; packTakeSaid - the pack count lines
+   written; hovInCapSaid - the IN line's cap note was written (once) */
+long long g_takerAddFailed = 0, g_takerAddWearer = 0, g_packTakeSaid = 0;
+int g_hovInCapSaid = 0;
 /* T-889 fold 5 (2026-10-17), REPORT itemHandoverFold5[...]: closedWaitCommit (a CLOSED 1 on a live in line whose squad record holding the
    item had not committed yet: the line kept, no ACK - once per line), closedCommitLanded (such a line dropped and acknowledged once its
    record landed), closedSameBytes (durable by a same-bytes skip of that squad after E), closedNoRecord (a live in line with no squad record
@@ -18912,12 +19030,84 @@ void HovTakerInDone(const ItPending& p, int placed, ::InventorySection* sec, int
         DebugLog("[ITEMS] T-889 take " + HovWhy(me, p.id, holder) + ": IN line written before the placement; "
                  + (w == 1 ? "placed at " + N((long long)x) + "," + N((long long)y) + " (" + N((long long)pre) + " -> " + N((long long)got) + ")"
                            : std::string("its end not written down")) + " (itemHandover in)");
+    else if (gzpacktake::InCapNoteDue(g_hovC[kHovIn], g_hovInCapSaid) != 0)
+    {   /* gz-packtake: said once, so a take with no IN line is not read as an add that failed (a failed add has its own line) */
+        g_hovInCapSaid = 1;
+        DebugLog("[ITEMS] T-889 take " + HovWhy(me, p.id, holder) + ": placed; from here on the IN lines (takes and gives built here, "
+                 + N(g_hovC[kHovIn]) + " so far) are written only every 100th - a take with no IN line was PLACED; an add that fails says"
+                 " so on its own line (takerAddFailed)");
+    }
 }
 /* review 6: a placement made here with NO line (writer off) - remembered for this process, so a QUERY before the next load is answered */
 void HovNotePlacedNoLine(int asker, unsigned int reqId, int holder)
 {
     if (asker < 0 || holder < 0 || coop::OwnWriterOn()) return;
     g_hovPlacedMem[HovKey(asker, reqId, holder, hovrec::kRoleDst)] = coop::OwnLoadGen();
+}
+/* gz-packtake watch: the inventory a section belongs to (its parent, a POD read), 0 unread */
+void* HovSecInv(::InventorySection* sec)
+{
+    void* inv = 0;
+    if (sec == 0 || ItPtrPod(sec, kSecParentInv, &inv) == 0) return 0;
+    return inv;
+}
+/* gz-packtake watch, MAIN THREAD: remember an object a confirmed take built here (the oldest slot is reused). The pointer is written
+   last, so a detour never sees a slot half filled. */
+void PtWatchAdd(void* obj, void* inv, void* winv, unsigned int reqId, unsigned int uid, const char* sid, const char* where)
+{
+    if (obj == 0) return;
+    const LONG n = ::InterlockedIncrement(&g_ptWatchNext);
+    PtWatch& w = g_ptWatch[(unsigned int)(n - 1) % (unsigned int)kPtWatchCap];
+    w.obj = 0;
+    w.inv = inv; w.winv = winv; w.reqId = reqId; w.uid = uid; w.at = ::GetTickCount();
+    std::strncpy(w.sid, sid != 0 ? sid : "", kSidCap - 1); w.sid[kSidCap - 1] = 0;
+    std::strncpy(w.where, where != 0 ? where : "", kSecCap - 1); w.where[kSecCap - 1] = 0;
+    ::InterlockedExchange(&w.ev, 0);
+    ::InterlockedExchange(&w.whyTaken, 0);
+    w.why[0] = 0;
+    ::InterlockedExchangePointer((void* volatile*)&w.obj, obj);
+    if (::InterlockedCompareExchange(&g_ptWatchN, 0, 0) < kPtWatchCap) ::InterlockedIncrement(&g_ptWatchN);
+}
+/* gz-packtake watch, MAIN THREAD (ItemsTick): each event noted by the detours, said (capped); a destroyed object's slot is let go, and a
+   slot older than gzpacktake::kWatchMs too. The ring of guarded removals out of watched inventories likewise. */
+void PtWatchTick()
+{
+    if (::InterlockedCompareExchange(&g_ptWatchN, 0, 0) == 0) return;
+    const unsigned int now = ::GetTickCount();
+    for (int i = 0; i < kPtWatchCap; ++i)
+    {
+        PtWatch& w = g_ptWatch[i];
+        if (w.obj == 0) continue;
+        const LONG ev = ::InterlockedExchange(&w.ev, 0);
+        const unsigned int age = now - w.at;
+        if (ev != 0)
+        {
+            const std::string why = (ev & gzpacktake::kPwDestroyed) != 0 && ::InterlockedCompareExchange(&w.whyTaken, 0, 0) == 1
+                                    ? std::string(w.why) : std::string();
+            const int who = gzpacktake::WatchWho(ev, why.c_str());
+            if (gzpacktake::SayDue(++g_ptWatchSaid) != 0)
+            {
+                const std::string line = "[ITEMS] gz-packtake watch: take " + N((long long)w.reqId) + " ('" + std::string(w.sid) + "') built in uid "
+                    + N((long long)w.uid) + "'s " + std::string(w.where) + " " + N((long long)age) + " ms ago - " + gzpacktake::WatchEventWords(ev)
+                    + (why.empty() ? std::string() : " (its destroy said '" + why + "')") + " - " + gzpacktake::WatchWhoWord(who)
+                    + " (watchSaid " + N(g_ptWatchSaid) + ")";
+                if (who == gzpacktake::kWhoMod) ErrorLog(line); else DebugLog(line);
+            }
+            if ((ev & gzpacktake::kPwDestroyed) != 0) { ::InterlockedExchangePointer((void* volatile*)&w.obj, 0); continue; }
+        }
+        if (age >= gzpacktake::kWatchMs) ::InterlockedExchangePointer((void* volatile*)&w.obj, 0);
+    }
+    for (int k = 0; k < kPtRingCap; ++k)
+    {
+        PtRingRow& r = g_ptRing[k];
+        if (::InterlockedCompareExchange(&r.used, 0, 0) != 1) continue;
+        if (gzpacktake::SayDue(++g_ptRingSaid) != 0)
+            DebugLog("[ITEMS] gz-packtake watch: a mod road (this game's own guarded write) took '" + std::string(r.sid) + "' x" + N((long long)r.qty)
+                     + " out of " + std::string(r.sec) + " " + N((long long)r.x) + "," + N((long long)r.y) + " of an inventory a take filled lately"
+                     + " (a pack worn by our character, or the character's own) - said so a removal on the mod's behalf is never silent (ringSaid "
+                     + N(g_ptRingSaid) + ", ringLost " + N(g_ptRingLost) + ")");
+        ::InterlockedExchange(&r.used, 0);
+    }
 }
 /* T-889 fold 4 (G1): EVERY ADD OF A TAKEN ITEM - the live confirm's (ApplyItemConfirm) and the late one's (ItLateTakePlace: a confirm
    that came after our own 10 s) - goes through this one road: this item's stacks in the section before; the taker's in line BEFORE the
@@ -18929,7 +19119,43 @@ int HovTakerAddLined(const ItPending& p, const ItemConfirmMsg& cf, ::Character* 
     std::vector<hovrec::PlStack> before;
     const int snap = HovSecSnap(sec, cf, &before);
     const int hdIn = HovTakerIn(p, cf, c, mm->quantity);
-    const int ok = (hovrec::TakerMayAdd(hdIn) != 0) ? ItTakerAdd(c, sec, mm, p.localX, p.localY, &cf.bag, mergeOnto) : 0;
+    /* gz-packtake: a pack worn by our own character - the wearer's main section takes the item when the pack has no free square */
+    ::InventorySection* spill = 0;
+    if (p.localBag.has != 0 && p.localIsBox == 0 && ItObj(c))
+    {
+        ::Inventory* winv = ItInventoryOf(c);
+        ::InventorySection* ms = (winv != 0) ? winv->getSection(std::string("main")) : 0;
+        if (ItObj(ms) && ms != sec) spill = ms;
+    }
+    int end = gzpacktake::kAeNone;
+    void* built = 0;
+    const int ok = (hovrec::TakerMayAdd(hdIn) != 0) ? ItTakerAdd(c, sec, mm, p.localX, p.localY, &cf.bag, mergeOnto, spill, &end, &built) : 0;
+    if (ok != 0 && built != 0)   /* gz-packtake watch: what takes it away again is said, by its pointer */
+        PtWatchAdd(built, (end == gzpacktake::kAeWearer) ? (void*)ItInventoryOf(c) : HovSecInv(sec),
+                   (p.localBag.has != 0 && ItObj(c)) ? (void*)ItInventoryOf(c) : 0, p.id, p.mineUid, cf.baseSid.c_str(),
+                   (end == gzpacktake::kAeWearer) ? "main" : p.localSection);
+    const std::string tw = "[ITEMS] take " + N((long long)p.id) + " ('" + cf.baseSid + "' x" + N((long long)mm->quantity) + ") into "
+                           + std::string(p.localBag.has != 0 ? "the pack at " + std::string(p.localBag.section) + " " + N((long long)p.localBag.x) + ","
+                                                               + N((long long)p.localBag.y) + " worn by uid " + N((long long)p.mineUid)
+                                                             : (p.localIsBox != 0 ? "our box '" + std::string(p.localBoxKey) + "'" : "uid " + N((long long)p.mineUid)))
+                           + " section '" + std::string(p.localSection) + "' square " + N((long long)p.localX) + "," + N((long long)p.localY);
+    if (hdIn != 0 && ok == 0 && gzpacktake::SayDue(++g_takerAddFailed) != 0)
+        ErrorLog(tw + ": the add on our side placed NOTHING (no free square there" + std::string(spill != 0 ? ", nor in the wearer's own inventory" : "")
+                 + ") - not settled as a yes: the held copy goes back into the holder's window here and PLACED ok=0 has the holder keep its item"
+                 " (takerAddFailed " + N(g_takerAddFailed) + ")");
+    if (ok != 0 && end == gzpacktake::kAeWearer && gzpacktake::SayDue(++g_takerAddWearer) != 0)
+        DebugLog(tw + ": placed " + std::string(gzpacktake::AddEndWord(end)) + "; its hand-over line names the pack, so its look stays unknown,"
+                 " never 'not placed' (takerAddWearer " + N(g_takerAddWearer) + ")");
+    if (ok != 0 && p.localBag.has != 0 && gzpacktake::SayDue(++g_packTakeSaid) != 0)
+    {   /* gz-packtake: the pack's own count of this item after the add - a later loss shows as a count that drops */
+        std::vector<hovrec::PlStack> now;
+        int units = 0;
+        const int read = HovSecSnap(sec, cf, &now);
+        for (size_t k = 0; k < now.size(); ++k) units += now[k].qty;
+        DebugLog(tw + ": placed " + std::string(gzpacktake::AddEndWord(end)) + "; the pack now holds "
+                 + (read != 0 ? N((long long)units) + " unit(s) of it in " + N((long long)now.size()) + " stack(s)" : std::string("an unreadable count"))
+                 + " (gz-pack-take placed, line " + N(g_packTakeSaid) + ")");
+    }
     const int step = hovrec::TakerLineStep(hdIn, ok);
     if (step == hovrec::kTlStep) HovTakerInDone(p, ok, sec, snap, before, cf, mm->quantity);
     else if (step == hovrec::kTlMemory) HovNotePlacedNoLine(HovMe(), p.id, net::ItemAskedSlot(p.id));
@@ -32854,6 +33080,7 @@ void ItemsWorldTeardown()
         g_pend[p].used = 0; g_pend[p].showKind = 0; g_pend[p].showObj = 0;
         g_showAwait[p].used = 0;   /* t338-f2-teardown: a wait names that world's stack */
     }
+    for (int w = 0; w < kPtWatchCap; ++w) ::InterlockedExchangePointer((void* volatile*)&g_ptWatch[w].obj, 0);   /* gz-packtake watch: that world's objects */
     {   /* T-164 211 fold-1 (F2): a parked give-back names that world's object - forgotten (that teardown's), counted, said */
         int parked = 0;
         for (int bb = 0; bb < kBoxBackCap; ++bb)
@@ -42847,6 +43074,8 @@ std::string ItemsDetail()
          + " itemHandoverFold4[lateTakeLined,holderElsewhere,holderPathWait,inElsewhere,lookScanUnread,twinElsewhere]=" + N(g_hovLateTakeLined)
          + "," + N(g_hovHolderElsewhere) + "," + N(g_hovHolderPathWait) + "," + N(g_hovInElsewhere) + "," + N(g_hovLookScanUnread) + ","
          + N(g_hovTwinElsewhere)
+         /* gz-packtake (2026-12-08) */
+         + " takerAdd[failed,wearer,packLines]=" + N(g_takerAddFailed) + "," + N(g_takerAddWearer) + "," + N(g_packTakeSaid)
          /* T-889 fold 5 (2026-10-17) */
          + " itemHandoverFold5[closedWaitCommit,closedCommitLanded,closedSameBytes,closedNoRecord,closedKeptAfterLoad,rebuiltAtTaker,takerRebuildWait]="
          + N(g_hovClosedWaitCommit) + "," + N(g_hovClosedCommitLanded) + "," + N(g_hovClosedSameBytes) + "," + N(g_hovClosedNoRecord) + ","
@@ -51547,6 +51776,7 @@ void ItemsTick()
     }
     ItemsTickDrain();
     BoxBurstCutAfterDrain();   /* T-1346 TEST-ONLY: boxburst's armed cut, at the end of the drain that carried its steps (nothing unless armed) */
+    PtWatchTick();         /* gz-packtake watch: what took a taken item away again (destroyed, removed, eaten), said by its pointer */
     TortOwedTick();        /* T-1192 re-check fold (finding 2): a torture output owed with no writer named, run once this game writes it */
     NoticeFlush();         /* T-942 / owner 1191: item notice lines whose 5 s are over */
     ItTraderHomeTick();    /* T-164 B4-3 (M4): the trader homes' pieces are decided at the home, on both games */

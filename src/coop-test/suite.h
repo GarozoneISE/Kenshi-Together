@@ -2149,11 +2149,20 @@ void t_gz_power_frozen_diag();      /* gz-power: the frozen diagnostic is not sa
 void t_gz_power_wiring();           /* gz-power: build.cpp source text - the creation pick, the record look's repair, the frozen gate */
 void t_gz_power_own_nowhere();      /* gz-power (3): the owner's own piece in the wilderness town with no outpost record - its area town (and wiring) */
 void t_gz_power_job_check();        /* gz-power (4): the [JOBS] shift-job line - did the engine take a Shift job (gzpower.h JobAddStep, and wiring) */
+void t_gz_jobkeep_match();          /* gz-jobkeep: the job a character holds is the remembered one; the key's object is the remembered building (gzjobkeep.h) */
+void t_gz_jobkeep_gone();           /* gz-jobkeep: a job that left its character - removed on purpose, gone with its building, or lost to an area reload */
+void t_gz_jobkeep_pending();        /* gz-jobkeep: a pending job - wait, restore (owner given back or not), refuse another player's piece, expire */
+void t_gz_jobkeep_wiring();         /* gz-jobkeep: build.cpp / replicate.cpp source text - the tick, the guards, the addJob call, the line and REPORT */
 void t_gz_theft_judge();            /* gz-theft: which box TAKE the writer rolls - never a trade, a player's box, a player / own / 'not real' faction (gztheft.h) */
 void t_gz_theft_outcome();          /* gz-theft: caught = refused, not caught = taken and marked, no roll = taken unjudged */
 void t_gz_theft_thief_side();       /* gz-theft: the thief's game skips its roll only against a box another game writes */
 void t_gz_theft_roll_entry();       /* gz-theft: the roll's entry from TheftCaughtEv2FRet in both builds, its prologue and the slot check */
 void t_gz_theft_wiring();           /* gz-theft: items.cpp source text - the judge in the box TAKE, the thief-side detour, the report */
+void t_gz_packtake_add_end();       /* gz-packtake: where a taken item's add ends - the asked square, a free square, the wearer of a full pack, nowhere */
+void t_gz_packtake_settle();        /* gz-packtake: the settle follows the add - never a yes with the held copy destroyed without an add */
+void t_gz_packtake_lines();         /* gz-packtake: the failed-add line's cap and the IN line's cap note */
+void t_gz_packtake_watch();         /* gz-packtake: the watch - who took a taken item away again (the mod's guard / texts, or the engine) */
+void t_gz_packtake_wiring();        /* gz-packtake: items.cpp source text - ItTakerAdd's spill, HovTakerAddLined's lines, the settle order */
 void t_gz_respawn_share_need();     /* gz-respawn: the missing count the marker's 60% share needs, as MarkOne's own compare (gzrespawn.h) */
 void t_gz_respawn_barman_case();    /* gz-respawn: a barman of four dead in a non-regenerating bar squad is not picked, and said; each reason */
 void t_gz_respawn_matches_marker(); /* gz-respawn: MarkerWhy picks exactly MarkerPass's nodes over many lists; the room follows the running total */
@@ -2163,6 +2172,44 @@ void t_gz_respawn_keeper_lives();       /* gz-respawn keeper rule: a trader grou
 void t_gz_respawn_keeper_non_trader();  /* gz-respawn keeper rule: a non-trader group is unchanged; the marker's picks unchanged over many lists */
 void t_gz_respawn_keeper_refusals();    /* gz-respawn keeper rule: the budget and dead-town refusals; sight, uniques, held after the pick */
 void t_gz_respawn_keeper_off_list();    /* gz-respawn keeper rule: a trader group off the town's lists with its keeper dead is found (and said) */
+void t_gz_respawn_keeper_due();         /* gz-respawn keeper walk: the 24 h delay from the first sighting, the retry wait, the 2 h look, the hour text, the TEST lever */
+void t_gz_respawn_keeper_home();        /* gz-respawn keeper walk: the home test - the building's box plus 5 m, its limits, no box, no home building */
+void t_gz_respawn_keeper_walk();        /* gz-respawn keeper walk: the shared fact test, the note, the act; the Hub's barman end to end */
+/* suite_part_lotC.cpp (lot C, 2026-12-08 audit: squads and people, guards G20 and G15) */
+void t_lotc_gone_server_verdict();
+void t_lotc_gone_sweep_scene();
+void t_lotc_gone_wiring();
+void t_lotc_onebody_some_action();
+void t_lotc_onebody_cage_scene();
+void t_lotc_onebody_strip_bytes();
+void t_lotc_onebody_wiring();
+void t_lotc_hire_wiring();
+/* suite_part_lotB.cpp (lot B, 2026-12-08 item audit, guard G8): the two-game bench - items kept across lost, late and doubled messages */
+void t_lotb_bench_clean();
+void t_lotb_bench_confirm_lost();
+void t_lotb_bench_confirm_late();
+void t_lotb_bench_placed_lost();
+void t_lotb_bench_placed_twice();
+void t_lotb_bench_add_fails();
+void t_lotb_bench_putback_refused();
+void t_lotb_bench_give_confirm_lost();
+void t_lotb_bench_give_request_late();
+void t_lotb_bench_long_drop();
+void t_lotb_bench_ten_meat();
+void t_lotb_bench_sees_the_defect();
+void t_lotb_bench_d6_double_not_loss();
+void t_lotb_bench_known_revoke_lost();
+void t_lotb_bench_sweep();
+/* suite_part_lotA.cpp (lot A, 2026-12-08 audit: a log that keeps the proof, guards G16 to G19) */
+void t_lota_incident_rules();
+void t_lota_incident_survives_cut();
+void t_lota_incident_ceiling();
+void t_lota_incident_names();
+void t_lota_incident_budget();
+void t_lota_incident_wiring();
+void t_lota_pose_quiet();
+void t_lota_health();
+void t_lota_off_list();
 
 }   /* namespace suite */
 

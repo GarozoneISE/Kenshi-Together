@@ -290,6 +290,38 @@ inline int GoneSetsDeletedMark(int isDiscard) { return isDiscard != 0 ? 0 : 1; }
 /* T-850 fold 1 (L2): 1 = a received gone is older than the record here and ignored. A discard loses to a write in its own second too
    (stamps are whole seconds: a runner's sleep write in that second is the squad living on); a death delete only to a newer write. */
 inline int GoneIgnoredAsOlder(int isDiscard, long long recordWrittenAt, long long goneStamp) { return isDiscard != 0 ? (recordWrittenAt >= goneStamp ? 1 : 0) : (recordWrittenAt > goneStamp ? 1 : 0); }
+/* D05 (2026-12-08, audit lot C, guard G20): A GONE THE WORLD SERVER FORWARDS IS ITS VERDICT, NOT A QUESTION. The world server forwards
+   a RECORD_GONE to the other games only once it has applied it (store_main.cpp WriterApplyOne, kFromDelete: the files are gone, then
+   the broadcast), and it applies a gone unless the record it holds is strictly newer (OnRecordGoneFrom: writtenAt > stamp). Its feed is
+   ordered, so a record that reached this game from it before the gone is the one the server held and erased. GoneIgnoredAsOlder's
+   same-second rule for a discard disagreed: the game kept a record the server had erased, and its kept-records sweep built the squad
+   again an hour later and published it back (host log 2026-12-08: 17 deletes ignored in their own second, e.g. 'Bandits Affames_416'
+   received from slot 1 at writtenAt 1796738738, its discard at stamp 1796738738 ignored, the squad built again by the SWEEP at 11304 s;
+   9 of them rebuilt that way). Now the game takes the server's test. One case stays as before: a discard in the same second as THIS
+   game's own write of the record (recordOwnWrite 1: the record's owner field is this game's slot) - this game's copy is the squad living
+   on here, its write the server takes again at its next write, and no person of it is removed on another game's discard.
+   Returns kGoneApply (take the gone), kGoneIgnoreNewer (the record here is strictly newer - the server's own test), or
+   kGoneIgnoreOwnWrite (the one exception above). */
+enum { kGoneApply = 0, kGoneIgnoreNewer = 1, kGoneIgnoreOwnWrite = 2 };
+inline int ServerGoneIgnored(long long recordWrittenAt, long long goneStamp) { return recordWrittenAt > goneStamp ? 1 : 0; }   /* the world server's test, as store_main.cpp writes it */
+inline int GoneFromServerVerdict(int isDiscard, long long recordWrittenAt, long long goneStamp, int recordOwnWrite)
+{
+    if (ServerGoneIgnored(recordWrittenAt, goneStamp) != 0) return kGoneIgnoreNewer;
+    if (isDiscard != 0 && recordOwnWrite == 1 && recordWrittenAt == goneStamp) return kGoneIgnoreOwnWrite;
+    return kGoneApply;
+}
+/* 1 = the gone is taken now where the rule before D05 ignored it (a same-second discard of another game's record): the case the
+   game logs and counts (goneSameSecondApplied) */
+inline int GoneSameSecondNowApplied(int isDiscard, long long recordWrittenAt, long long goneStamp, int recordOwnWrite)
+{
+    return (GoneFromServerVerdict(isDiscard, recordWrittenAt, goneStamp, recordOwnWrite) == kGoneApply && GoneIgnoredAsOlder(isDiscard, recordWrittenAt, goneStamp) != 0) ? 1 : 0;
+}
+inline const char* GoneFromServerName(int v)
+{
+    return v == kGoneIgnoreNewer ? "the record here is newer (the world server's own test)"
+         : v == kGoneIgnoreOwnWrite ? "a discard in the same second as this game's own write: this game's copy lives on"
+         : "taken: the world server applied it";
+}
 
 /* ---- the world server's judgement of a discard delete ----
    holderId: the player the area map names as the holder of the record's area ("" = nobody); senderId: the sending game's player;

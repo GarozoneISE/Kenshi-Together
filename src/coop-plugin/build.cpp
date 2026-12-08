@@ -181,6 +181,7 @@ namespace coop { long DoorsApplyingSet(long v); }   /* doors.cpp (T-1199 fold 1)
 #include "../common/profiles.h"     /* T-1462: the Level Editor window's approved message */
 #include "../common/powerwire.h"   /* P47: POWER_STATE / POWER_ASK and their rules */
 #include "../common/gzpower.h"     /* gz-power: a teammate's outdoor copy in the town whose area holds its spot, not 'Nowhere' */
+#include "../common/gzjobkeep.h"   /* gz-jobkeep: a standing job kept across an area rebuilt from the base world */
 #include "../common/farmwire.h"    /* P47: coopfarm::kProdWriter* - the production writer's three answers */
 #include "config.h"                /* P47: RoleIsSingle - a lone game runs its own power */
 #include "../common/keptwire.h"    /* KEPT: the players' kept pieces laid back into a reset world (and zonekeep.h) */
@@ -399,6 +400,7 @@ int BdPowerNetPod(const void* b);                                  /* gz-jobs: b
 int BdTownUpdateSetPod(const void* t, unsigned long long* setN);   /* gz-jobs: below, beside the town reads */
 int BdBuildingTownHandPod(void* b, int* hand);                     /* gz-jobs: below, with the building pods */
 int BdTownOfWordsPod(const int* hand, void** town);                /* gz-jobs: below, with the town-fact reads */
+int JobKeepAddStanding(::Character* c, int type, void* building, const float* spot);   /* gz-jobkeep: replicate.cpp, the engine's addJob (permanent) */
 
 namespace {
 
@@ -17094,6 +17096,265 @@ void BdOwnerChangeDrain()
     g_ocQ.resize(w);
 }
 
+/* gz-jobkeep (2026-12-08, src/common/gzjobkeep.h): THE STANDING-JOB KEEPER, this game's own player characters only. MAIN THREAD
+   (BdRosterTick, a pass every gzjobkeep::kPeriodMs). Each own character's standing jobs on a building (hand type 0) are remembered by
+   the job's type and target hand, the building's key and pointer, and whether it was this player's. A job that leaves its character is
+   judged at once (gzjobkeep::GoneStep): removed on purpose (the same building stands), gone with its building, or lost to an area
+   reload (pending). A pending job waits for the engine's writes, this world's copy list, the area's own "loaded" byte and the key's
+   new object seen on two passes; then (gzjobkeep::PendingStep) the building may be given back to this player (the engine's setFaction,
+   as BdHandToHouseOwner) and the job is added again through the engine's addJob (replicate.cpp JobKeepAddStanding), read back.
+   No __try here (C2712): every read is a guarded helper. */
+struct BdJkEnt
+{
+    unsigned int uid;
+    int type;                    /* the job's task type as the standing list holds it */
+    unsigned int hand[5];        /* the job's target hand: type, container, containerStamp, index, serial */
+    void* bld;                   /* the building it named when last seen (compared, never read) */
+    int wasMine;                 /* that building was this player's when last seen */
+    int pending;                 /* 1 = lost to an area reload, waiting for the rebuilt building */
+    DWORD lostAt;
+    void* seen;                  /* pending: the key's new object, and the passes in a row it was seen */
+    int seenPasses;
+    int pass;                    /* the last pass its character was read */
+    char key[kKeyCap];
+};
+std::vector<BdJkEnt> g_jk;
+DWORD g_jkAt = 0;
+int g_jkPass = 0;
+long long g_jkRemembered = 0, g_jkForgot = 0, g_jkGone = 0, g_jkPending = 0, g_jkRestored = 0, g_jkOwnerBack = 0, g_jkAddFailed = 0,
+          g_jkAlready = 0, g_jkRefused = 0, g_jkExpired = 0, g_jkCharGone = 0, g_jkFull = 0, g_jkLines = 0;
+/* 1 = the area's own "loaded" byte is set at the key's spot (zones.cpp ZoneBuildingsInHereTri: set only once the area's pieces were all
+   made, cleared first thing at its unload - BdAreaReady's restore gate) */
+int BdJkAreaLoaded(const char* key)
+{
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    if (BoxKeyPosition(key, &x, &y, &z) == 0) return 0;
+    return (ZoneBuildingsInHereTri(x, y, z) > 0) ? 1 : 0;
+}
+/* the owner as gzjobkeep needs it: nobody, this player, unread, or anyone else (another player, a shared or unknown faction) */
+int BdJkOwnerKind(void* b)
+{
+    int slot = -1;
+    const int c = BuildingOwnerClass(b, &slot);
+    if (c == coopown::kOwnNone) return gzjobkeep::kOwNobody;
+    if (c == coopown::kOwnMe) return gzjobkeep::kOwMe;
+    if (c == coopown::kOwnUnreadable) return gzjobkeep::kOwUnread;
+    return gzjobkeep::kOwOther;
+}
+/* 1 = another player's piece by this game's books: a registry row that is not this game's own (a copy), or a live copy-list entry -
+   at the remembered key or at the live building's own key */
+int BdJkCopyRowAt(const std::string& key)
+{
+    if (key.empty()) return 0;
+    std::map<std::string, BdReg>::const_iterator r = g_reg.find(key);
+    if (r != g_reg.end() && !(r->second.own != 0 && r->second.via != 3)) return 1;
+    const BdCopyEnt* ce = BdCopyListFind(key, 0);
+    return (ce != 0 && ce->rec.removed == 0) ? 1 : 0;
+}
+/* 1 = the building's town is 'Nowhere' or none (BdTownOfWordsPod kinds 1 / 0) - never a town's or a player town's building */
+int BdJkTownOk(void* b)
+{
+    int bh[5] = { 0, 0, 0, 0, 0 };
+    void* tw = 0;
+    if (BdBuildingTownHandPod(b, bh) == 0) return 0;
+    const int k = BdTownOfWordsPod(bh, &tw);
+    return (k == 0 || k == 1) ? 1 : 0;
+}
+/* 1 = c holds a standing job on building b (*typeOut its type, *handOut its hand when given), 0 = none, -1 unread */
+int BdJkHasJobOn(::Character* c, void* b, int* typeOut, unsigned int* handOut)
+{
+    int standing = -1, jn = 0;
+    int types[gzjobkeep::kJobsPerChar];
+    unsigned int hands[gzjobkeep::kJobsPerChar * 5];
+    void* blds[gzjobkeep::kJobsPerChar];
+    if (StandingJobsRead(c, &standing, types, hands, blds, gzjobkeep::kJobsPerChar, &jn) == 0) return -1;
+    for (int j = 0; j < jn; ++j)
+        if (blds[j] == b)
+        {
+            if (typeOut != 0) *typeOut = types[j];
+            if (handOut != 0) std::memcpy(handOut, hands + (size_t)j * 5, 5 * sizeof(unsigned int));
+            return 1;
+        }
+    return 0;
+}
+void BdJkSay(const char* line)
+{
+    if (gzjobkeep::SayDue(++g_jkLines) == 0) return;
+    DebugLog(std::string(line));
+}
+/* a remembered job is no longer on its character: forgotten, or kept pending */
+void BdJkJudgeGone(BdJkEnt& r, DWORD now)
+{
+    const int loaded = BdJkAreaLoaded(r.key);
+    void* const live = (loaded != 0) ? ObjectByPositionKey(r.key) : 0;
+    const int complete = (loaded != 0 && live == 0 && ObjectByPositionKeyVerdict() == kObjKeyNone) ? 1 : 0;
+    unsigned int ids[5] = { 0, 0, 0, 0, 0 };
+    const int same = (live != 0 && ObjectHandIds(live, ids) != 0) ? gzjobkeep::SameObject(live, r.bld, ids, r.hand) : 0;
+    const int s = gzjobkeep::GoneStep(loaded, live != 0 ? 1 : 0, same, complete);
+    if (s == gzjobkeep::kGonePending)
+    {
+        r.pending = 1; r.lostAt = (now != 0) ? now : 1; r.seen = 0; r.seenPasses = 0;
+        ++g_jkPending;
+        char line[400];
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[JOBS] job lost: uid=%u task=%d target=%.63s (was this player's: %d, area loaded: %d, key names: %s) - %s",
+                    r.uid, r.type, r.key, r.wasMine, loaded, live == 0 ? "nothing" : "a new object", gzjobkeep::GoneWord(s));
+        BdJkSay(line);
+        return;
+    }
+    if (s == gzjobkeep::kGoneDestroyed) ++g_jkGone; else ++g_jkForgot;
+    r.uid = 0;   /* erased at the pass's end */
+}
+void BdJobKeepTick()
+{
+    const DWORD now = ::GetTickCount();
+    if (gzjobkeep::PassDue((unsigned int)now, (unsigned int)g_jkAt) == 0) return;
+    g_jkAt = (now != 0) ? now : 1;
+    if (BdOnMain() == 0) return;
+    ::Faction* const mine = LocalPlayerFaction();
+    if (EngineWritesBlocked() || mine == 0) return;   /* a load or a teardown: nothing read this pass */
+    const int writesOk = (BdCopyListHold() == 0) ? 1 : 0;   /* BdOwnerChangeDrain's hold: this world's copy list read first */
+    ++g_jkPass;
+    /* 1. this game's own player characters (farm.cpp JbOwnChars' walk): each remembered job still held, gone, or new */
+    int nc = 0;
+    for (int i = 0; i < MirrorCapacity() && nc < gzjobkeep::kCharsCap; ++i)
+    {
+        unsigned int u = 0;
+        ::Character* ch = 0;
+        if (!MirrorSlot(i, &u, &ch) || u == 0 || ch == 0 || !net::IsUidMine(u) || CopyIsPlayerCharacter(u) != 1) continue;
+        ++nc;
+        if (StoreIsDeadPod(ch) == 1) continue;   /* a dead character's entries go below (not read this pass) */
+        for (size_t e = 0; e < g_jk.size(); ++e) if (g_jk[e].uid == u) g_jk[e].pass = g_jkPass;   /* here and alive: an unreadable list drops nothing */
+        int standing = -1, jn = 0;
+        int types[gzjobkeep::kJobsPerChar];
+        unsigned int hands[gzjobkeep::kJobsPerChar * 5];
+        void* blds[gzjobkeep::kJobsPerChar];
+        if (StandingJobsRead(ch, &standing, types, hands, blds, gzjobkeep::kJobsPerChar, &jn) == 0) continue;
+        int matched[gzjobkeep::kJobsPerChar];
+        for (int j = 0; j < gzjobkeep::kJobsPerChar; ++j) matched[j] = 0;
+        for (size_t e = 0; e < g_jk.size(); ++e)
+        {
+            BdJkEnt& r = g_jk[e];
+            if (r.uid != u) continue;
+            r.pass = g_jkPass;
+            if (r.pending != 0) continue;
+            int at = -1;
+            for (int j = 0; j < jn && at < 0; ++j)
+                if (matched[j] == 0 && gzjobkeep::SameJob(r.type, r.hand, types[j], hands + (size_t)j * 5) != 0) at = j;
+            if (at >= 0)
+            {
+                matched[at] = 1;
+                if (blds[at] != 0) { r.bld = blds[at]; r.wasMine = (BdOwnerPod(blds[at]) == (void*)mine) ? 1 : 0; }   /* a stale hand (0) keeps the last word */
+                continue;
+            }
+            BdJkJudgeGone(r, now);
+        }
+        for (int j = 0; j < jn; ++j)   /* a new standing job on a building */
+        {
+            const unsigned int* h = hands + (size_t)j * 5;
+            if (matched[j] != 0 || blds[j] == 0 || h[0] != 0) continue;
+            if ((int)g_jk.size() >= gzjobkeep::kEntriesCap) { ++g_jkFull; break; }
+            BdJkEnt r;
+            std::memset(&r, 0, sizeof r);
+            if (ObjectPositionKey(blds[j], r.key, kKeyCap, "", 3, 1) == 0 || r.key[0] == 0) continue;   /* no key: not kept */
+            r.uid = u; r.type = types[j]; std::memcpy(r.hand, h, sizeof r.hand); r.bld = blds[j];
+            r.wasMine = (BdOwnerPod(blds[j]) == (void*)mine) ? 1 : 0;
+            r.pass = g_jkPass;
+            g_jk.push_back(r);
+            ++g_jkRemembered;
+        }
+    }
+    /* 2. the pending jobs (and the entries whose character was not read this pass) */
+    for (size_t e = 0; e < g_jk.size(); ++e)
+    {
+        BdJkEnt& r = g_jk[e];
+        if (r.uid == 0) continue;
+        if (r.pending == 0)
+        {
+            if (r.pass != g_jkPass) { r.uid = 0; ++g_jkCharGone; }   /* its character is gone, dead or no longer this game's */
+            continue;
+        }
+        ::Character* const c = FindSpawned(r.uid);
+        const int charOk = (c != 0 && net::IsUidMine(r.uid) && StoreIsDeadPod(c) != 1) ? 1 : 0;
+        const unsigned int age = gzjobkeep::AgeMs((unsigned int)now, (unsigned int)r.lostAt);
+        void* live = 0;
+        int same = 0, loaded = 0, hasJob = 0, owner = gzjobkeep::kOwUnread, copyRow = 0, townOk = 0, node = 0;
+        unsigned int ids[5] = { 0, 0, 0, 0, 0 };
+        if (charOk != 0 && writesOk != 0 && age < gzjobkeep::kExpireMs)
+        {
+            loaded = BdJkAreaLoaded(r.key);
+            live = (loaded != 0) ? ObjectByPositionKey(r.key) : 0;
+            if (live != 0 && ObjectHandIds(live, ids) == 0) live = 0;
+            same = (live != 0) ? gzjobkeep::SameObject(live, r.bld, ids, r.hand) : 0;
+            if (live != 0 && same == 0)
+            {
+                if (live == r.seen) ++r.seenPasses; else { r.seen = live; r.seenPasses = 1; }
+                if (r.seenPasses >= gzjobkeep::kSettlePasses)
+                {
+                    hasJob = (BdJkHasJobOn(c, live, 0, 0) == 1) ? 1 : 0;
+                    owner = BdJkOwnerKind(live);
+                    char lk[kKeyCap];
+                    lk[0] = 0;
+                    copyRow = BdJkCopyRowAt(std::string(r.key));
+                    if (copyRow == 0 && ObjectPositionKey(live, lk, kKeyCap, "", 3, 1) != 0 && std::strcmp(lk, r.key) != 0) copyRow = BdJkCopyRowAt(std::string(lk));
+                    townOk = BdJkTownOk(live);
+                    node = BdWorldNodeLive(live, 0);
+                }
+            }
+            else { r.seen = 0; r.seenPasses = 0; }
+        }
+        const int s = gzjobkeep::PendingStep(charOk, age, writesOk, live != 0 ? 1 : 0, same, loaded, r.seenPasses, hasJob, owner, copyRow, r.wasMine, townOk, node);
+        if (s == gzjobkeep::kPdWait) continue;
+        char line[600];
+        if (s == gzjobkeep::kPdRestore || s == gzjobkeep::kPdRestoreGive)
+        {
+            int given = 0;
+            if (s == gzjobkeep::kPdRestoreGive)   /* the engine's own setFaction, marked as the mod's write (BdSetFactionPod), as BdHandToHouseOwner */
+                given = (BdSetFactionPod(live, (void*)mine) != 0 && BdOwnerPod(live) == (void*)mine) ? 1 : 0;
+            float spot[3] = { 0.0f, 0.0f, 0.0f };
+            const int called = (BdAimPosPod(live, spot) != 0) ? JobKeepAddStanding(c, r.type, live, spot) : 0;
+            int typeNow = -1;
+            const int added = (called != 0 && BdJkHasJobOn(c, live, &typeNow, 0) == 1) ? 1 : 0;
+            if (given != 0) ++g_jkOwnerBack;
+            if (added != 0) ++g_jkRestored; else ++g_jkAddFailed;
+            char tn[48];
+            tn[0] = 0;
+            if (added != 0 && typeNow != r.type) _snprintf_s(tn, sizeof(tn), _TRUNCATE, " (the engine keeps it as task %d)", typeNow);
+            _snprintf_s(line, sizeof(line), _TRUNCATE, "[JOBS] job kept: uid=%u task=%d target=%.63s - the area was rebuilt, the building is a new object: owner given back=%d%s, job re-added=%d%s%s;"
+                        " jobKeep[restored,ownerBack,addFailed]=%lld,%lld,%lld",
+                        r.uid, r.type, r.key, given,
+                        s == gzjobkeep::kPdRestore ? (owner == gzjobkeep::kOwMe ? " (already this player's)" : node != 0 ? " (a world resource node: never owned)" : r.wasMine == 0 ? " (it was not this player's)" : " (not in 'Nowhere')") : "",
+                        added, tn, called == 0 ? " (the engine's addJob was not called: no position, no order system or no addJob)" : "",
+                        g_jkRestored, g_jkOwnerBack, g_jkAddFailed);
+            BdJkSay(line);
+            r.uid = 0;   /* a re-added job is remembered afresh by the next pass's walk */
+            continue;
+        }
+        if (s == gzjobkeep::kPdAlready) ++g_jkAlready;
+        else if (s == gzjobkeep::kPdForget) ++g_jkForgot;
+        else if (s == gzjobkeep::kPdRefuse) ++g_jkRefused;
+        else if (s == gzjobkeep::kPdExpire) ++g_jkExpired;
+        else if (s == gzjobkeep::kPdDropChar) ++g_jkCharGone;
+        _snprintf_s(line, sizeof(line), _TRUNCATE, "[JOBS] job kept: uid=%u task=%d target=%.63s %s (pending %u s)", r.uid, r.type, r.key, gzjobkeep::PendingWord(s), age / 1000u);
+        BdJkSay(line);
+        r.uid = 0;
+    }
+    size_t w = 0;
+    for (size_t e = 0; e < g_jk.size(); ++e) if (g_jk[e].uid != 0) g_jk[w++] = g_jk[e];
+    g_jk.resize(w);
+}
+/* the [JOBS] REPORT line's counts (ReportBuild) */
+std::string BdJobKeepToken()
+{
+    long long pend = 0;
+    for (size_t e = 0; e < g_jk.size(); ++e) if (g_jk[e].pending != 0) ++pend;
+    char t[400];
+    _snprintf_s(t, sizeof(t), _TRUNCATE, "jobKeep[remembered,heldNow,pendingNow,lost,restored,ownerBack,addFailed,already,forgot,gone,refused,expired,charGone,full,lines]"
+                "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld",
+                g_jkRemembered, (long long)g_jk.size() - pend, pend, g_jkPending, g_jkRestored, g_jkOwnerBack, g_jkAddFailed, g_jkAlready,
+                g_jkForgot, g_jkGone, g_jkRefused, g_jkExpired, g_jkCharGone, g_jkFull, g_jkLines);
+    return std::string(t);
+}
+
 /* T-492, MAIN THREAD (BdRebuildRestoreArea: once per newly loaded area, after its walk - this world's copy list is read by then). The
    town rebuild's hold keeps another player's saved piece (detour_rebuilddrop), but the area's fresh flag (zone +0xA8) makes
    createBuilding give a piece no player owns the town's faction. Each copy row in the area is judged by
@@ -19066,6 +19327,7 @@ void BdRosterTick()
     PcTick();   /* T-988: the piece self-check (read only) */
     BdWalkMapHeldTick();   /* T-1294 fold 1 (M1): a queue made in build mode made due once out of it */
     BdOwnerChangeDrain();   /* P18: a building this game's player now owns (a house bought) - registered as own, its PLACE + STATE owed */
+    BdJobKeepTick();   /* gz-jobkeep: a standing job lost to an area rebuilt from the base world is given back (a pass a second) */
     /* mmo8a3 (B): with the link down the post-load scan still runs once per world (it registers own pieces present from the
        save, so a later dismantle retires their pp.build row and their progress is recorded); a walk that moved leaves it owed.
        With the link up the round below scans (the same idempotent walk: a known key is only counted scanKnown). */
@@ -34971,6 +35233,7 @@ void BuildForgetWorld()
     PowerForgetWorld();   /* P47 (H-P47a): the published writer verdicts belong to the world going away */
     CraftWindowForget();   /* T-1192 review fold: the crafting window seen is the world's going away */
     g_ocQ.clear(); g_ocDepth = 0;   /* P18: the queued keys belong to the world going away */
+    g_jk.clear(); g_jkAt = 0;   /* gz-jobkeep: the remembered jobs name buildings of the world going away */
     g_btPlaced = 0; g_btPlacedKey[0] = 0;   /* TEST-ONLY: the piece buildtest place made belongs to the world going away */
     g_townLoadedDone.clear();   /* the outposts' settled pieces are this world's */
     g_townFresh.clear(); g_townFreshLook.clear(); g_townOwed.clear();   /* T-1442 step 4: the towns founded or taken and the owed rows were this world's */
@@ -38407,6 +38670,7 @@ void ReportBuild()
                     g_doorHitAsked, g_doorHitAnswered, g_doorHitReplayed, g_gateEngineRan, g_gateLost, coopbuild::kBuildGateLineCap);
         DebugLog(std::string(cl));
     }
+    DebugLog("[JOBS] REPORT " + BdJobKeepToken() + " (gz-jobkeep: own characters' standing jobs on buildings, kept across an area rebuilt from the base world)");
     char b[3800];   /* build1-d: the remove / refund groups */
     std::sprintf(b, "[BUILD] REPORT build[placeSent,placeRecv,copyCreated,copyAdopted,copyPending,copyDup,copyKeyMismatch,copyFailed,copyOwnerFixed,pendingDropped]"
                  "=%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%lld"

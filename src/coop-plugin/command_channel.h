@@ -50,4 +50,10 @@ std::string PathNextToDll(const char* filename);
 bool SetWorldAIFreeze(bool on);
 
 void ReportEverythingForReport();   /* T-1401: every REPORT counter set, for a bug report (command_channel.cpp). MAIN THREAD */
+
+/* lot A 2026-12-08 (G18): a LOSS COUNTER for the [HEALTH] line (src/common/healthline.h) - one that counts a possible item loss or
+   double (a move dropped, a destroy refused, an escrow alive in no inventory, a click the engine refused). Registered once by the
+   file that owns it (`name` a literal, `counter` a static that lives for the process); the line is written at once when it leaves
+   0, at most once a minute while it keeps rising, and every 10 minutes of a running world with the [ITEMS] REPORT set. MAIN THREAD. */
+void HealthWatchLoss(const char* name, const volatile long long* counter);
 } // namespace coop

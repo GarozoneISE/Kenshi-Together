@@ -16945,3 +16945,127 @@ void t_t1547_loading_holder_kept()
     }
 }
 }   /* namespace suite */
+
+/* ---- gz-packtake (2026-12-08, src/common/gzpacktake.h): the add of a taken item on the taker's side, and its settle ------------------
+   The report (host log 2026-12-08 lines 5800-5850): ten meat right-clicked out of the friend's food box into a pack worn by uid 19461;
+   all ten settled yes, three had no "T-889 take ... IN line" (its HovSay cap, shared with the gives built here - not a failed add: their
+   ledger IN lines, written only for a placed add, are there). The fix: a full pack spills into the wearer's own inventory, a failed add
+   is said and put back on the holder, and the IN line's cap is said once. */
+#include "../common/gzpacktake.h"
+namespace suite {
+void t_gz_packtake_add_end()
+{
+    namespace pt = gzpacktake;
+    /* the asked square, another free square of the same section, the merge onto our own stack */
+    if (pt::AddEnd(0, 1, 0, 0) != pt::kAeCell || pt::AddEnd(0, 2, 0, 0) != pt::kAeFreeSquare || pt::AddEnd(1, 0, 0, 0) != pt::kAeMerged)
+        Fail("gz-packtake: the destination's own answers are not where the add ended");
+    /* a full pack: the wearer's own inventory, only when allowed; a fault there or here is never placed */
+    if (pt::AddEnd(0, 0, 1, 1) != pt::kAeWearer || pt::AddEnd(0, 0, 1, 2) != pt::kAeWearer) Fail("gz-packtake: a full pack does not spill into the wearer");
+    if (pt::AddEnd(0, 0, 0, 1) != pt::kAeNone) Fail("gz-packtake: a spill that was not allowed counted as placed");
+    if (pt::AddEnd(0, 0, 1, 0) != pt::kAeNone || pt::AddEnd(0, 0, 1, -1) != pt::kAeNone || pt::AddEnd(0, -1, 1, 0) != pt::kAeNone)
+        Fail("gz-packtake: nothing took it (or a fault) is not 'not placed'");
+    /* the destination's answer wins over a spill answer */
+    if (pt::AddEnd(0, 1, 1, 1) != pt::kAeCell) Fail("gz-packtake: the asked square lost to the wearer");
+    for (int e = pt::kAeNone; e <= pt::kAeMerged; ++e)
+    {
+        if (pt::AddPlaced(e) != ((e == pt::kAeNone) ? 0 : 1)) Fail("gz-packtake: AddPlaced disagrees with the end");
+        if (std::string(pt::AddEndWord(e)).empty()) Fail("gz-packtake: an end has no words");
+    }
+    /* the spill: a pack worn by our own character only - never a box, never a character's own section; the wearer's main section read */
+    if (pt::SpillAllowed(1, 0, 1) != 1) Fail("gz-packtake: a pack worn by our character may not spill into the wearer");
+    if (pt::SpillAllowed(0, 0, 1) != 0 || pt::SpillAllowed(1, 1, 1) != 0 || pt::SpillAllowed(1, 0, 0) != 0)
+        Fail("gz-packtake: a spill allowed outside a pack worn by our character, or with no wearer section");
+}
+void t_gz_packtake_settle()
+{
+    namespace pt = gzpacktake;
+    namespace cs = coopshow;
+    /* the settle follows the add: placed - the held copy destroyed, PLACED ok=1; not placed - put back, PLACED ok=0 */
+    if (pt::SettleAfterAdd(1) != pt::kSaDestroyHeld || pt::SettleAfterAdd(0) != pt::kSaPutBack) Fail("gz-packtake: the settle does not follow the add");
+    if (pt::PlacedAnswer(1) != 1 || pt::PlacedAnswer(0) != 0) Fail("gz-packtake: the PLACED answer is not the add's own");
+    /* and the plugin's own settle (coopshow, called with the add's answer as ourHalfDone) agrees, for a lifted item of a box's take */
+    if (cs::SettleAction(cs::kShowTakeItem, 1, 1, 0) != cs::kStDestroy) Fail("gz-packtake: a placed take's held copy is not destroyed");
+    if (cs::SettleAction(cs::kShowTakeItem, 1, 0, 0) != cs::kStBack) Fail("gz-packtake: a take whose add failed is not put back");
+    if (cs::ReaskBoxAfter(cs::SettleAction(cs::kShowTakeItem, 1, 0, 0), 1) != 1) Fail("gz-packtake: a failed add on a box take does not re-ask the box");
+    if (std::string(cs::SettleOutcomeName(cs::SettleOutcome(1, 0, 0, 0, 0))) != "ourHalfFailed")
+        Fail("gz-packtake: a failed add's settle line does not say ourHalfFailed");
+    /* the report: ten takes, a yes for each, every add placed -> ten "yes" lines and ten held copies destroyed; had any add failed its line
+       would say ourHalfFailed and its copy go back - never "yes" with the copy destroyed */
+    int yes = 0, back = 0;
+    for (int k = 0; k < 10; ++k)
+    {
+        const int placed = (k < 7) ? 1 : ((k % 2 == 0) ? 1 : 0);   /* a mix: the answer decides, nothing else */
+        const int act = cs::SettleAction(cs::kShowTakeItem, 1, placed, 0);
+        const char* word = cs::SettleOutcomeName(cs::SettleOutcome(1, placed, 0, 0, 0));
+        if (act == cs::kStDestroy) { ++yes; if (std::string(word) != "yes" || placed == 0) Fail("gz-packtake: a destroyed copy without an add"); }
+        else { ++back; if (std::string(word) != "ourHalfFailed") Fail("gz-packtake: a put-back not named ourHalfFailed"); }
+        if ((act == cs::kStDestroy ? pt::kSaDestroyHeld : pt::kSaPutBack) != pt::SettleAfterAdd(placed)) Fail("gz-packtake: header and plugin settle disagree");
+    }
+    if (yes + back != 10 || back != 2) Fail("gz-packtake: the mixed batch did not settle by each add's answer");
+}
+void t_gz_packtake_lines()
+{
+    namespace pt = gzpacktake;
+    if (pt::SayDue(0) != 0 || pt::SayDue(1) != 1 || pt::SayDue(20) != 1 || pt::SayDue(21) != 0 || pt::SayDue(100) != 1 || pt::SayDue(101) != 0)
+        Fail("gz-packtake: the line cap");
+    /* the IN line's cap note: once, at the first unwritten line (the report's 131 was the 21st IN of the run) */
+    if (pt::InCapNoteDue(20, 0) != 0 || pt::InCapNoteDue(21, 0) != 1 || pt::InCapNoteDue(22, 1) != 0 || pt::InCapNoteDue(100, 0) != 0)
+        Fail("gz-packtake: the IN line's cap note is not said once, at the first line not written");
+}
+void t_gz_packtake_watch()
+{
+    namespace pt = gzpacktake;
+    /* who took a taken item away again: the mod's guard or one of its own destroy texts is the MOD; anything else the engine / player */
+    if (pt::WatchWho(0, 0) != pt::kWhoNone) Fail("gz-packtake watch: no event has a taker");
+    if (pt::WatchWho(pt::kPwRemovedGuarded, 0) != pt::kWhoMod) Fail("gz-packtake watch: a guarded removal is not the mod's");
+    if (pt::WatchWho(pt::kPwDestroyed, "coop T-164: a taken item's escrow copy - it was built in our pack") != pt::kWhoMod)
+        Fail("gz-packtake watch: the escrow destroy's own text is not the mod's");
+    if (pt::WatchWho(pt::kPwDestroyed, "T-1079: a drag take's carried units found no room in their container (never placed)") != pt::kWhoMod)
+        Fail("gz-packtake watch: a T- destroy text is not the mod's");
+    if (pt::WatchWho(pt::kPwRemoved | pt::kPwDestroyed, "eat") != pt::kWhoEngine || pt::WatchWho(pt::kPwEaten | pt::kPwDestroyed, 0) != pt::kWhoEngine)
+        Fail("gz-packtake watch: an engine destroy or an eat is called the mod's");
+    if (pt::WatchWho(pt::kPwRemoved, 0) != pt::kWhoEngine) Fail("gz-packtake watch: an unguarded removal (a player's move) is called the mod's");
+    if (pt::WatchModText("Tx") != 0 || pt::WatchModText("") != 0 || pt::WatchModText("co") != 0) Fail("gz-packtake watch: a short or foreign text read as the mod's");
+    if (pt::WatchEventWords(0) != "nothing" || pt::WatchEventWords(pt::kPwEaten | pt::kPwDestroyed) != "EATEN, DESTROYED")
+        Fail("gz-packtake watch: the event words");
+    if (std::string(pt::WatchWhoWord(pt::kWhoMod)).find("BY THE MOD") != 0) Fail("gz-packtake watch: the mod's word");
+    if (pt::kWatchMs < 60000u) Fail("gz-packtake watch: the watch is shorter than a minute");
+}
+void t_gz_packtake_wiring()
+{
+    const std::string it = T313ReadFile("../coop-plugin/items.cpp");
+    if (it.empty()) { Fail("gz-packtake wiring: items.cpp not readable"); return; }
+    const char* const need[] = {
+        "#include \"../common/gzpacktake.h\"",
+        "const int spillOk = gzpacktake::SpillAllowed(spillSec != 0 ? 1 : 0, 0, ItObj(spillSec) ? 1 : 0);",
+        "const int end = gzpacktake::AddEnd(merged, placeAns, spillOk, spillAns);",
+        "if (gzpacktake::AddPlaced(end) != 0) ok = 1;",
+        "ItTakerAdd(c, sec, mm, p.localX, p.localY, &cf.bag, mergeOnto, spill, &end, &built)",
+        /* the watch: registered at the add, noted by pointer in the destroy / remove / eat detours, said in ItemsTick */
+        "if (builtOut != 0 && gzpacktake::AddPlaced(end) != 0 && end != gzpacktake::kAeMerged) *builtOut = (void*)item;",
+        "PtWatchAdd(built, ",
+        "PtWatchNote(obj, gzpacktake::kPwDestroyed, debugInfo);",
+        "if (ItApplying() && r != 0) { PtWatchNote(item, gzpacktake::kPwRemovedGuarded, 0); PtWatchGuardedRemove(sec, item, e); }",
+        "PtWatchNote(item, gzpacktake::kPwRemoved, 0);",
+        "if (item != 0) PtWatchNote(item, gzpacktake::kPwEaten, 0);",
+        "PtWatchTick();",
+        "[ITEMS] gz-packtake watch: take ",
+        "if (hdIn != 0 && ok == 0 && gzpacktake::SayDue(++g_takerAddFailed) != 0)",
+        "else if (gzpacktake::InCapNoteDue(g_hovC[kHovIn], g_hovInCapSaid) != 0)",
+        "(gz-pack-take placed, line ",
+        " takerAdd[failed,wearer,packLines]=",
+        /* the settle takes the add's answer: the live confirm and the late one */
+        "ok = HovTakerAddLined(p, cf, c, sec, &mm, (p.showMerge != 0) ? 1 : 0, 0);",
+        "ItShowSettle(p, 1, ok, 0);",
+        "ItTakerAnswer(0, cf.id, ok);",
+    };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (it.find(need[i]) == std::string::npos) Fail(std::string("gz-packtake wiring: missing in items.cpp: ") + need[i]);
+    /* the live road: the add, then the settle with its answer, then the PLACED answer - in that order, in ApplyItemConfirm */
+    const size_t a0 = it.find("ok = HovTakerAddLined(p, cf, c, sec, &mm, (p.showMerge != 0) ? 1 : 0, 0);"),
+                 s0 = it.find("ItShowSettle(p, 1, ok, 0);", a0 == std::string::npos ? 0 : a0),
+                 t0 = it.find("ItTakerAnswer(p.dir, p.id, ok,", s0 == std::string::npos ? 0 : s0);
+    if (a0 == std::string::npos || s0 == std::string::npos || t0 == std::string::npos || t0 - a0 > 12000)
+        Fail("gz-packtake wiring: the live take's settle and PLACED answer do not follow its add's own answer");
+}
+}   /* namespace suite */

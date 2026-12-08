@@ -10428,6 +10428,132 @@ void t_gz_power_job_check()
 }
 }   /* namespace suite */
 
+/* ---- gz-jobkeep (2026-12-08, src/common/gzjobkeep.h): a standing job kept across an area rebuilt from the base world ------------- */
+/* The report (host log 2026-12-08): a Shift job on a world copper mine in 'Nowhere' (42249-gamedata.base@20,31) was taken and the mine
+   became this player's; the area 20.31 was later loaded again with nothing saved for it, the base world built a new mine (nobody's)
+   and the engine dropped the job whose target was gone - the character went idle. The keeper remembers each own character's standing
+   jobs on buildings and gives such a job back (the owner too, when the building was this player's and is nobody's). */
+#include "../common/gzjobkeep.h"
+namespace suite {
+void t_gz_jobkeep_match()
+{
+    namespace jk = gzjobkeep;
+    const unsigned int was[5] = { 0u, 7u, 3u, 1201u, 55u };   /* a building hand: type 0, container, stamp, index, serial */
+    unsigned int now[5] = { 0u, 7u, 3u, 1201u, 55u };
+    if (jk::SameJob(87, was, 87, now) != 1) Fail("gz-jobkeep: the same type on the same hand is not the remembered job");
+    if (jk::SameJob(87, was, 125, now) != 0) Fail("gz-jobkeep: another task type on the same building was taken for the remembered job");
+    now[4] = 56u;
+    if (jk::SameJob(87, was, 87, now) != 0) Fail("gz-jobkeep: a job on the rebuilt building (new serial) was taken for the remembered one");
+    now[4] = 55u; now[1] = 9u; now[2] = 4u;
+    if (jk::SameJob(87, was, 87, now) != 1) Fail("gz-jobkeep: the job is told by type, index and serial (container fields left aside)");
+    const unsigned int none[5] = { 0u, 0u, 0u, 0u, 0u };
+    if (jk::SameJob(87, none, 87, none) != 0) Fail("gz-jobkeep: two hands naming nothing matched");
+    if (jk::SameJob(87, 0, 87, now) != 0 || jk::SameJob(87, was, 87, 0) != 0) Fail("gz-jobkeep: a missing hand matched");
+    /* SameObject: the same pointer with the same hand only - a rebuilt building at the freed address carries a new serial */
+    int a = 0, b = 0;
+    const unsigned int same[5] = { 0u, 7u, 3u, 1201u, 55u }, other[5] = { 0u, 7u, 3u, 1201u, 99u };
+    if (jk::SameObject(&a, &a, same, was) != 1) Fail("gz-jobkeep: the remembered building is not the same object");
+    if (jk::SameObject(&a, &a, other, was) != 0) Fail("gz-jobkeep: a new object at the old address (new serial) was the same object");
+    if (jk::SameObject(&b, &a, same, was) != 0) Fail("gz-jobkeep: another pointer was the same object");
+    if (jk::SameObject(0, &a, same, was) != 0 || jk::SameObject(&a, 0, same, was) != 0) Fail("gz-jobkeep: a missing pointer was the same object");
+}
+void t_gz_jobkeep_gone()
+{
+    namespace jk = gzjobkeep;
+    /* GoneStep(areaLoaded, resolved, sameObject, searchComplete) */
+    if (jk::GoneStep(1, 1, 1, 0) != jk::kGoneForget) Fail("gz-jobkeep: a job removed from a standing building was kept pending (the player's remove undone)");
+    if (jk::GoneStep(1, 0, 0, 1) != jk::kGoneDestroyed) Fail("gz-jobkeep: a building gone from a loaded area (complete search) was kept pending");
+    if (jk::GoneStep(1, 1, 0, 0) != jk::kGonePending) Fail("gz-jobkeep: the report's case - the key names a new object - was not kept pending");
+    if (jk::GoneStep(1, 0, 0, 0) != jk::kGonePending) Fail("gz-jobkeep: an unsure search (truncated, ambiguous) forgot the job");
+    for (int r = 0; r < 2; ++r) for (int s = 0; s < 2; ++s) for (int c = 0; c < 2; ++c)
+        if (jk::GoneStep(0, r, s, c) != jk::kGonePending) Fail("gz-jobkeep: a job lost while its area was away was forgotten");
+    for (int s = jk::kGoneForget; s <= jk::kGonePending; ++s) if (std::string(jk::GoneWord(s)) == "?") Fail("gz-jobkeep: a gone step has no words");
+    /* the pass and the age, across GetTickCount's wrap */
+    if (jk::PassDue(5000u, 0u) != 1 || jk::PassDue(5000u, 4500u) != 0 || jk::PassDue(5500u, 4500u) != 1) Fail("gz-jobkeep: the pass rhythm");
+    if (jk::PassDue(200u, 0xFFFFFF00u) != 0 || jk::PassDue(800u, 0xFFFFFF00u) != 1) Fail("gz-jobkeep: the pass rhythm across the tick wrap");
+    if (jk::AgeMs(100u, 0xFFFFFF00u) != 356u) Fail("gz-jobkeep: the pending age across the tick wrap");
+    if (jk::SayDue(0) != 0 || jk::SayDue(1) != 1 || jk::SayDue(jk::kLineCap) != 1 || jk::SayDue(jk::kLineCap + 1) != 0) Fail("gz-jobkeep: the line cap");
+}
+void t_gz_jobkeep_pending()
+{
+    namespace jk = gzjobkeep;
+    /* PendingStep(charOk, ageMs, writesOk, resolved, sameObject, areaLoaded, settledPasses, hasJob, owner, copyRow, wasMine, townOk, worldNode) */
+    const unsigned int t = 5000u;
+    /* the report's mine, were it not a resource node: this player's, rebuilt nobody's in 'Nowhere', settled - owner given back, job added */
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwNobody, 0, 1, 1, 0) != jk::kPdRestoreGive) Fail("gz-jobkeep: this player's building rebuilt nobody's was not given back");
+    /* a world resource node (owner decision 1444): the job only */
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwNobody, 0, 1, 1, 1) != jk::kPdRestore) Fail("gz-jobkeep: a world resource node was given an owner (owner decision 1444)");
+    /* not this player's before, or a town's building: the job only, never claimed */
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwNobody, 0, 0, 1, 0) != jk::kPdRestore) Fail("gz-jobkeep: a building that was not this player's was claimed");
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwNobody, 0, 1, 0, 0) != jk::kPdRestore) Fail("gz-jobkeep: a town's building was claimed");
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwMe, 0, 1, 1, 0) != jk::kPdRestore) Fail("gz-jobkeep: an already own building was given again");
+    /* another player's piece: never claimed, never given a job here */
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwOther, 0, 1, 1, 0) != jk::kPdRefuse) Fail("gz-jobkeep: another player's piece was touched");
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwNobody, 1, 1, 1, 0) != jk::kPdRefuse) Fail("gz-jobkeep: a copy row's piece was claimed");
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwMe, 1, 1, 1, 0) != jk::kPdRefuse) Fail("gz-jobkeep: a key with a copy row was given a job");
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, jk::kOwUnread, 0, 1, 1, 0) != jk::kPdWait) Fail("gz-jobkeep: an unread owner was acted on");
+    /* waits: writes blocked or the copy list not read, nothing at the key, the area not loaded, the new object not settled */
+    if (jk::PendingStep(1, t, 0, 1, 0, 1, 2, 0, jk::kOwNobody, 0, 1, 1, 0) != jk::kPdWait) Fail("gz-jobkeep: acted while the engine's writes or the copy list held");
+    if (jk::PendingStep(1, t, 1, 0, 0, 0, 0, 0, jk::kOwUnread, 0, 1, 1, 0) != jk::kPdWait) Fail("gz-jobkeep: acted with nothing at the key");
+    if (jk::PendingStep(1, t, 1, 1, 0, 0, 2, 0, jk::kOwNobody, 0, 1, 1, 0) != jk::kPdWait) Fail("gz-jobkeep: acted before the area's own load was done");
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, jk::kSettlePasses - 1, 0, jk::kOwNobody, 0, 1, 1, 0) != jk::kPdWait) Fail("gz-jobkeep: acted on a new object seen once");
+    /* the same building came back: the job was removed on purpose; the character holds it already: done */
+    if (jk::PendingStep(1, t, 1, 1, 1, 1, 0, 0, jk::kOwMe, 0, 1, 1, 0) != jk::kPdForget) Fail("gz-jobkeep: the same building back without its job re-added it");
+    if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 1, jk::kOwNobody, 0, 1, 1, 0) != jk::kPdAlready) Fail("gz-jobkeep: a job the character holds again was added twice");
+    /* the character first, then the expiry - both before any wait */
+    if (jk::PendingStep(0, t, 1, 1, 0, 1, 2, 0, jk::kOwNobody, 0, 1, 1, 0) != jk::kPdDropChar || jk::PendingStep(0, t, 0, 0, 0, 0, 0, 0, jk::kOwUnread, 0, 1, 1, 0) != jk::kPdDropChar)
+        Fail("gz-jobkeep: a job whose character is gone, dead or not this game's was kept");
+    if (jk::PendingStep(1, jk::kExpireMs, 0, 0, 0, 0, 0, 0, jk::kOwUnread, 0, 1, 1, 0) != jk::kPdExpire || jk::PendingStep(1, jk::kExpireMs - 1, 0, 0, 0, 0, 0, 0, jk::kOwUnread, 0, 1, 1, 0) != jk::kPdWait)
+        Fail("gz-jobkeep: the 10-minute expiry");
+    if (jk::kExpireMs != 600000u) Fail("gz-jobkeep: a pending job waits 10 minutes");
+    /* the owner is given back in exactly one case of the owner inputs */
+    int gives = 0;
+    for (int o = jk::kOwUnread; o <= jk::kOwOther; ++o) for (int c = 0; c < 2; ++c) for (int w = 0; w < 2; ++w) for (int tw = 0; tw < 2; ++tw) for (int n = 0; n < 2; ++n)
+        if (jk::PendingStep(1, t, 1, 1, 0, 1, 2, 0, o, c, w, tw, n) == jk::kPdRestoreGive) ++gives;
+    if (gives != 1) Fail("gz-jobkeep: the owner is given back in exactly one case");
+    for (int s = jk::kPdWait; s <= jk::kPdRestoreGive; ++s) if (std::string(jk::PendingWord(s)) == "?") Fail("gz-jobkeep: a pending step has no words");
+}
+void t_gz_jobkeep_wiring()
+{
+    const std::string src = T313ReadFile("../coop-plugin/build.cpp");
+    const std::string rp = T313ReadFile("../coop-plugin/replicate.cpp");
+    if (src.empty() || rp.empty()) { Fail("gz-jobkeep wiring: build.cpp or replicate.cpp not readable"); return; }
+    const char* const need[] = {
+        "#include \"../common/gzjobkeep.h\"",
+        "int JobKeepAddStanding(::Character* c, int type, void* building, const float* spot);",
+        "if (EngineWritesBlocked() || mine == 0) return;   /* a load or a teardown",
+        "const int writesOk = (BdCopyListHold() == 0) ? 1 : 0;",
+        "return (ZoneBuildingsInHereTri(x, y, z) > 0) ? 1 : 0;",
+        "if (StandingJobsRead(ch, &standing, types, hands, blds, gzjobkeep::kJobsPerChar, &jn) == 0) continue;",
+        "const int s = gzjobkeep::GoneStep(loaded, live != 0 ? 1 : 0, same, complete);",
+        "const int s = gzjobkeep::PendingStep(charOk, age, writesOk, live != 0 ? 1 : 0, same, loaded, r.seenPasses, hasJob, owner, copyRow, r.wasMine, townOk, node);",
+        "given = (BdSetFactionPod(live, (void*)mine) != 0 && BdOwnerPod(live) == (void*)mine) ? 1 : 0;",
+        "JobKeepAddStanding(c, r.type, live, spot)",
+        "[JOBS] job kept: uid=%u task=%d target=%.63s - the area was rebuilt, the building is a new object: owner given back=%d%s, job re-added=%d%s%s;",
+        "g_jk.clear(); g_jkAt = 0;",
+        "DebugLog(\"[JOBS] REPORT \" + BdJobKeepToken()",
+    };
+    for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
+        if (src.find(need[i]) == std::string::npos) Fail(std::string("gz-jobkeep wiring: missing in build.cpp: ") + need[i]);
+    /* the tick runs right after the P18 owner-change drain (BdRosterTick, every tick; the keeper paces itself) */
+    const size_t od = src.find("    BdOwnerChangeDrain();   /* P18"), jt = src.find("    BdJobKeepTick();   /* gz-jobkeep", od == std::string::npos ? 0 : od);
+    if (od == std::string::npos || jt == std::string::npos || jt - od > 300) Fail("gz-jobkeep wiring: the keeper's tick does not follow BdOwnerChangeDrain in BdRosterTick");
+    /* the owner is given back before the job is added, and the job is read back after the call */
+    const size_t sf = src.find("given = (BdSetFactionPod(live, (void*)mine)"), aj = src.find("JobKeepAddStanding(c, r.type, live, spot)", sf == std::string::npos ? 0 : sf),
+                 rb = src.find("BdJkHasJobOn(c, live, &typeNow, 0) == 1", aj == std::string::npos ? 0 : aj);
+    if (sf == std::string::npos || aj == std::string::npos || rb == std::string::npos || rb - sf > 800) Fail("gz-jobkeep wiring: setFaction, addJob and the read-back are not in that order");
+    /* replicate.cpp: the addJob call made permanent for the keeper only - the plan's held jobs stay held */
+    const char* const rneed[] = {
+        "static bool PlanAddJobPod(void* orders, int type, const unsigned char* hb, const float* spot, bool permanent = false)",
+        "(orders, type, hb, spot, permanent); return true; }",
+        "return PlanAddJobPod((void*)ts, type, hb, spot, true) ? 1 : 0;",
+        "if (v == aiplan::kKeep && !PlanAddJobPod(orders, e.type, hbj[i], spot)) { v = aiplan::kDropNoCall; ++failed; }",
+    };
+    for (size_t i = 0; i < sizeof(rneed) / sizeof(rneed[0]); ++i)
+        if (rp.find(rneed[i]) == std::string::npos) Fail(std::string("gz-jobkeep wiring: missing in replicate.cpp: ") + rneed[i]);
+}
+}   /* namespace suite */
+
 /* ---- gz-theft (2026-12-07, src/common/gztheft.h): a take from a shop counter (any NPC box) another game writes is a theft ---------- */
 /* The report: "stealing items from the shop counters does not trigger criminal activity". The friend's take from a Hub counter the host
    writes reached the host as an ITEM_REQUEST TAKE served by takeItemOut (no theft check), and the friend's own roll found no watcher
@@ -10714,37 +10840,73 @@ void t_gz_respawn_wiring()
         "    if (gzrespawn::SayNotPicked(why, G.mark == 1 ? 1 : 0) == 0) return;",
         "    if (T != 0 && !T->said.insert(std::make_pair(wid + \"|gzNotPicked\", 1)).second) return;",
         "    GzRespawnShow(town, tn);",
-        /* the keeper rule: after the marker, from its total, picks only what the marker and the engine did not */
-        "    for (int i = 0; i < nr; ++i) gzAlr[i] = (kr[i] != 0 || gzMk[i] != 0) ? 1 : 0;",
-        "    gzrespawn::KeeperPass(mr, gzKf, gzAlr, nr, br, townDead, gzTotal, gzKw, gzKr);",
-        "            const int byKeeper = (k == 0 && gzKw[i] == gzrespawn::kKpPicked) ? 1 : 0;",
-        "            G.f.marked = gzrespawn::WalkPicked(byMarker, G.mark == 1 ? 1 : 0, byKeeper);",
-        "                if (k == 0) GzKeeperSay(T, tn, i, G, gzKw[i], gzKr[i], gzrespawn::KeeperNeed(m), gzKf[i]);",
+        /* 2026-12-08: the 5-day walk picks by the marker and the engine's mark only; the keeper rule is the keeper walk's */
+        "            G.f.marked = gzrespawn::WalkPicked(byMarker, G.mark == 1 ? 1 : 0, 0);",
         "            const int v = coopt2::GroupVerdict(G.f, nosight);",
-        "            q.keeper = keeperPick ? 1 : 0;",
+        "            q.keeper = 0; q.kwalk = 0;",
+        /* the keeper walk: its own cadence, called at every holder check-up before the clock's pending wait */
+        "    GzKeeperCheck(town, tn, tp, key, tid, tsec.x, tsec.y, T, now, flagsOk, townDead, forced);",
+        "    if (gzrespawn::KeeperCheckDue(T.gzKpAt, now, forced ? 1 : 0) == 0) return;",
+        "    if (StoreAreaDoneXY(sx, sy, StoreSnapshotApplied() != 0 ? 1 : 0, kAreaGateTown) == 0) return;",
+        "        if (tv != coopt2::kTvAlive) why = std::string(\"town \") + coopt2::TownVerdictName(tv);",
+        "                if (coopt2::VersionAskWait(hasVersions, va, coop::WorldStateGeneration(), genOut) != 0) why = \"versionWait\";",
+        /* one group: the keeper's state, the note, the delay, the home test as the verdict's sight, then the same queue */
+        "    const int why = gzrespawn::KeeperDeadWhy(m, kf, 0);",
+        "    if (gzrespawn::KeeperKeepNote(why) == 0)",
+        "    const int due = gzrespawn::KeeperDue(n.since, n.lastAsk, now, delay);",
+        "    if (T2RunsHere(G.platoon, &ru, &ot) == 0)",
+        "    G.f.seen = GzKeeperSeen(npl, plx, plz, &G, peerSec);",
+        "    const int v = coopt2::GroupVerdict(G.f, 0);",
+        "    const int act = gzrespawn::KeeperActOf(due, v, aa);",
+        "    q.keeper = 1; q.kwalk = 1;",
+        "    const int h = gzrespawn::KeeperNearHome(plx, plz, np, G->hasB, G->bx, G->bz, G->hasBox != 0 ? G->box : 0);",
+        "            G->hasBox = gzrespawn::KeeperBoxReal(G->box);",
+        /* the off-list groups: the same road, from their own hand */
+        "            if (gzrespawn::OffListKeeperLost(1, 0, kf) == 0) continue;",
+        "    __try { const hand& h = ((RootObjectBase*)platoon)->getHandle(); std::memcpy(out, &h, kT2HandBytes); return 1; }",
+        "            GzKeeperOne(T, tn, \"offList\", -1, h, G, m, tp, tid, sx, sy, now, serial, npl, plx, plz, peerSec, room, 1, &dead, &queued);",
+        /* the commitment: the home test live, no clock walk resolved for a keeper-walk group, the ask noted */
+        "            if (q.keeper != 0) G.f.seen = GzKeeperSeen(np, plx, plz, &G, TtPeerInSector(q.sx, q.sy));",
+        "            if (q.kwalk == 0) TtResolve(q.tid, q.wid, towntime::kTtEndOwe);",
+        "        if (q.kwalk == 0) TtResolve(q.tid, q.wid, ttEnd);",
         "                    w.keeper = q.keeper; if (q.keeper != 0) { ++g_gzKpAsked;",
-        "                if (kf.keeperLiving > 0) ++g_gzKpBack;",
-        "    if (townDead == 0) GzOffListScan(town, tn, gzOn, 2 * kT2Nodes, T);",
-        "        if (gzrespawn::OffListKeeperLost(1, 0, kf) == 0) continue;",
-        "    if (T != 0 && !T->said.insert(std::make_pair(wid + \"|gzKeeperNot\", 1)).second) return;",
+        "                        if (ni != g_gzKpNotes.end() && an >= 0.0) ni->second.lastAsk = an; }",
+        "                if (kf.keeperLiving > 0) { ++g_gzKpBack; g_gzKpNotes.erase(v.wid); }",
+        "        const int kd = gzrespawn::KeeperDelayParse(args, &h);",
         "            if (gzrespawn::IsLeaderList(txt, len) == 0) continue;",
         "    k->trader = coop::WsTemplateIsTrader(tpl);",
         "            mt[*n] = *(void* const*)((const char*)c + 0x40);",
-        "\" gzKeeper[picked,queued,asked,rebuilt,keeperBack,budgetShort,unread,offList]=\"",
+        "\" gzKeeper[walks,firstSeen,tooSoon,playerHome,refused,queued,asked,rebuilt,keeperBack,markedAsleep,unread,offList,offListQueued,notWalked]=\"",
     };
     for (size_t i = 0; i < sizeof(need) / sizeof(need[0]); ++i)
         if (tg.find(need[i]) == std::string::npos) Fail(std::string("gz-respawn wiring: missing in towngen.cpp: ") + need[i]);
-    /* the explanation runs on the walk's own pass, right after it; the keeper pass follows it; the walk's marker picks still come from MarkerPass alone */
+    /* the explanation runs on the walk's own pass, right after it; the walk's picks still come from MarkerPass alone */
     const size_t mp = tg.find("    coopt2::MarkerPass(mr, nr, br, mp, np, bp, townDead, kr, kp);");
     const size_t mw = tg.find("    gzrespawn::MarkerWhyTotal(mr, nr, br, mp, np, bp, townDead, gzWr, gzWp, gzRr, gzRp, &gzTotal);");
-    const size_t kpp = tg.find("    gzrespawn::KeeperPass(mr, gzKf, gzAlr, nr, br, townDead, gzTotal, gzKw, gzKr);");
     const size_t bm = tg.find("const int byMarker = (k == 0) ? kr[i] : kp[i];");
-    if (mp == std::string::npos || mw == std::string::npos || kpp == std::string::npos || bm == std::string::npos || !(mp < mw && mw < kpp && kpp < bm) || mw - mp > 400)
-        Fail("gz-respawn wiring: MarkerWhyTotal / KeeperPass do not follow MarkerPass in the walk, or the picks no longer come from MarkerPass");
-    /* a keeper pick goes through the same verdict (sight, uniques, held...) as every pick: the pick precedes the verdict in the walk */
-    const size_t wp = tg.find("            G.f.marked = gzrespawn::WalkPicked(byMarker, G.mark == 1 ? 1 : 0, byKeeper);");
-    const size_t gv = tg.find("            const int v = coopt2::GroupVerdict(G.f, nosight);");
-    if (wp == std::string::npos || gv == std::string::npos || !(wp < gv)) Fail("gz-respawn wiring: the keeper pick does not reach the walk's GroupVerdict");
+    if (mp == std::string::npos || mw == std::string::npos || bm == std::string::npos || !(mp < mw && mw < bm) || mw - mp > 400)
+        Fail("gz-respawn wiring: MarkerWhyTotal does not follow MarkerPass in the walk, or the picks no longer come from MarkerPass");
+    /* the 5-day walk reads no keeper facts and queues no keeper pick (the keeper walk alone does) */
+    const size_t w5 = tg.find("static void T2Walk(");
+    const size_t ko = tg.find("static void GzKeeperOne(");
+    if (w5 == std::string::npos || ko == std::string::npos || !(w5 < ko)) Fail("gz-respawn wiring: T2Walk / GzKeeperOne not found in that order");
+    else
+    {
+        const std::string body = tg.substr(w5, ko - w5);
+        if (body.find("GzKeeperFacts(") != std::string::npos || body.find("KeeperPass(") != std::string::npos || body.find("q.keeper = 1") != std::string::npos)
+            Fail("gz-respawn wiring: the 5-day walk still reads keeper facts or queues a keeper pick");
+    }
+    /* in the keeper walk: the delay, then the home test, then the verdict, then the queue */
+    const size_t kd = tg.find("    const int due = gzrespawn::KeeperDue(n.since, n.lastAsk, now, delay);");
+    const size_t ks = tg.find("    G.f.seen = GzKeeperSeen(npl, plx, plz, &G, peerSec);");
+    const size_t kv = tg.find("    const int v = coopt2::GroupVerdict(G.f, 0);");
+    const size_t kq = tg.find("    q.keeper = 1; q.kwalk = 1;");
+    if (kd == std::string::npos || ks == std::string::npos || kv == std::string::npos || kq == std::string::npos || !(ko < kd && kd < ks && ks < kv && kv < kq))
+        Fail("gz-respawn wiring: the keeper walk does not run delay -> home test -> verdict -> queue in that order");
+    /* the keeper check runs before the clock's pending wait, so a long walk does not starve it */
+    const size_t kc = tg.find("    GzKeeperCheck(town, tn, tp, key, tid, tsec.x, tsec.y, T, now, flagsOk, townDead, forced);");
+    const size_t pw = tg.find("if (T.w.active != 0) { ++g_ttPendingWait; return; }");
+    if (kc == std::string::npos || pw == std::string::npos || !(kc < pw)) Fail("gz-respawn wiring: the keeper check does not come before the clock's pending wait");
     /* the trader flag is read the engine's way, nothing inserted */
     const std::string ws = T313ReadFile("../coop-plugin/worldstate.cpp");
     if (ws.find("int WsTemplateIsTrader(void* gd)") == std::string::npos || ws.find("std::memcmp(it->first.c_str(), \"is trader\", 9) == 0") == std::string::npos)
@@ -10928,7 +11090,7 @@ void t_gz_respawn_keeper_refusals()
 void t_gz_respawn_keeper_off_list()
 {
     namespace gr = gzrespawn;
-    /* a trader group whose keeper is dead, home here, on neither list: said (cannot be rebuilt) */
+    /* a trader group whose keeper is dead, home here, on neither list: found (since 2026-12-08 the keeper walk rebuilds it the same way) */
     if (gr::OffListKeeperLost(1, 0, GzKeeperF(1, 1, 1, 0)) != 1) Fail("gz-respawn keeper: an off-list trader group with its keeper dead is not found");
     /* on a list (the walk decides), another home, keeper alive, not a trader, no leader entry, asleep or unread: not this case */
     if (gr::OffListKeeperLost(1, 1, GzKeeperF(1, 1, 1, 0)) != 0) Fail("gz-respawn keeper: a group on the lists is taken as off-list");
@@ -10938,5 +11100,140 @@ void t_gz_respawn_keeper_off_list()
     if (gr::OffListKeeperLost(1, 0, GzKeeperF(1, 0, 1, 0)) != 0) Fail("gz-respawn keeper: an off-list group with no leader entry is found");
     if (gr::OffListKeeperLost(1, 0, GzKeeperF(1, 1, 0, 0)) != 0) Fail("gz-respawn keeper: an asleep off-list group is found");
     if (gr::OffListKeeperLost(1, 0, gr::KeeperFactsNone()) != 0) Fail("gz-respawn keeper: an unread off-list group is found");
+}
+/* ---- gz-respawn THE KEEPER WALK (owner decisions 2026-12-08): its own cadence, the 1-day delay, the home-building sight rule ------ */
+void t_gz_respawn_keeper_due()
+{
+    namespace gr = gzrespawn;
+    if (!(gr::kKeeperDelayHours == 24.0) || !(gr::kKeeperCheckHours == 2.0)) Fail("gz-respawn keeper walk: the delay is not 24 in-game hours or the look not every 2");
+    /* the delay runs from the first sighting; the edge counts as due */
+    if (gr::KeeperDue(-1.0, -1.0, 100.0, 24.0) != gr::kKdFirst) Fail("gz-respawn keeper walk: a group never noted is not firstSeen");
+    if (gr::KeeperDue(100.0, -1.0, 99.0, 24.0) != gr::kKdClockBack) Fail("gz-respawn keeper walk: a note after now is not clockBack");
+    if (gr::KeeperDue(100.0, -1.0, 100.0, 24.0) != gr::kKdTooSoon || gr::KeeperDue(100.0, -1.0, 123.99, 24.0) != gr::kKdTooSoon) Fail("gz-respawn keeper walk: under 24 h is not tooSoon");
+    if (gr::KeeperDue(100.0, -1.0, 124.0, 24.0) != gr::kKdDue || gr::KeeperDue(100.0, -1.0, 500.0, 24.0) != gr::kKdDue) Fail("gz-respawn keeper walk: 24 h and more is not due");
+    /* a rebuild asked that did not bring the keeper back: not asked again before another delay */
+    if (gr::KeeperDue(100.0, 130.0, 140.0, 24.0) != gr::kKdRetryWait) Fail("gz-respawn keeper walk: 10 h after an ask is not retryWait");
+    if (gr::KeeperDue(100.0, 130.0, 154.0, 24.0) != gr::kKdDue) Fail("gz-respawn keeper walk: 24 h after an ask is not due");
+    if (gr::KeeperDue(100.0, 300.0, 154.0, 24.0) != gr::kKdDue) Fail("gz-respawn keeper walk: an ask noted after now (the clock went back) still holds the group");
+    /* the TEST lever's 0 h: due at once after the first sighting */
+    if (gr::KeeperDue(100.0, -1.0, 100.0, 0.0) != gr::kKdDue) Fail("gz-respawn keeper walk: a 0 h delay is not due at once");
+    if (!(gr::KeeperHoursLeft(100.0, -1.0, 110.0, 24.0) == 14.0) || !(gr::KeeperHoursLeft(100.0, 130.0, 140.0, 24.0) == 14.0) || !(gr::KeeperHoursLeft(100.0, -1.0, 130.0, 24.0) == 0.0))
+        Fail("gz-respawn keeper walk: KeeperHoursLeft is not the hours to the later of the two ends");
+    /* the town's look: never looked, the clock back, forced, every 2 h; no clock = no look */
+    if (gr::KeeperCheckDue(-1.0, 5.0, 0) != 1 || gr::KeeperCheckDue(10.0, 11.0, 0) != 0 || gr::KeeperCheckDue(10.0, 12.0, 0) != 1 || gr::KeeperCheckDue(10.0, 9.0, 0) != 1
+        || gr::KeeperCheckDue(10.0, 10.5, 1) != 1 || gr::KeeperCheckDue(-1.0, -1.0, 1) != 0)
+        Fail("gz-respawn keeper walk: KeeperCheckDue does not look every 2 in-game hours (or forced, never looked, clock back)");
+    /* the lines' hour */
+    if (gr::KeeperHourText(1234.5) != "hour 1234.50 (day 51 10:30)") Fail("gz-respawn keeper walk: KeeperHourText(1234.5) is " + gr::KeeperHourText(1234.5));
+    if (gr::KeeperHourText(23.999).find("day 0 23:59") == std::string::npos) Fail("gz-respawn keeper walk: a minute before midnight is not 23:59 (" + gr::KeeperHourText(23.999) + ")");
+    if (gr::KeeperHourText(-1.0) != "hour ?") Fail("gz-respawn keeper walk: no clock is not 'hour ?'");
+    /* the TEST lever `townres keeperdelay` */
+    double h = -1.0;
+    if (gr::KeeperDelayParse("keeperdelay 0.5", &h) != 1 || !(h == 0.5)) Fail("gz-respawn keeper walk: keeperdelay 0.5 is not set");
+    if (gr::KeeperDelayParse("keeperdelay 24", &h) != 1 || !(h == 24.0) || gr::KeeperDelayParse("keeperdelay 0", &h) != 1 || !(h == 0.0)) Fail("gz-respawn keeper walk: keeperdelay 24 / 0 are not set");
+    if (gr::KeeperDelayParse("keeperdelay show", &h) != 2) Fail("gz-respawn keeper walk: keeperdelay show is not show");
+    const char* const bad[] = { "keeperdelay 25", "keeperdelay -1", "keeperdelay", "keeperdelay 1 2", "keeperdelay abc", "keeperdelay 3h", "now 3", "" };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) if (gr::KeeperDelayParse(bad[i], &h) != 0) Fail(std::string("gz-respawn keeper walk: keeperdelay accepts '") + bad[i] + "'");
+    for (int a = 0; a < gr::kKdSteps; ++a)
+        for (int b = a + 1; b < gr::kKdSteps; ++b)
+            if (std::string(gr::KeeperDueName(a)) == gr::KeeperDueName(b)) Fail("gz-respawn keeper walk: two delay steps share a name");
+    if (std::string(gr::KeeperDueName(gr::kKdSteps)) != "?") Fail("gz-respawn keeper walk: a delay step outside is not '?'");
+}
+void t_gz_respawn_keeper_home()
+{
+    namespace gr = gzrespawn;
+    /* the bar's box: centre 1000,_,2000, half-size 100 x 50 x 80 -> the home area is 150 either side in x, 130 in z (5 m more) */
+    const float box[6] = { 1000.0f, 0.0f, 2000.0f, 100.0f, 50.0f, 80.0f };
+    if (!(gr::kKeeperHomeMarginUnits == 50.0f) || gr::KeeperBoxReal(box) != 1) Fail("gz-respawn keeper home: the margin is not 5 m, or a real box is not real");
+    const float inX[1] = { 1000.0f }, inZ[1] = { 2000.0f };
+    if (gr::KeeperNearHome(inX, inZ, 1, 1, 1000.0f, 2000.0f, box) != 1) Fail("gz-respawn keeper home: a player inside the building is not at the home");
+    const float edgeX[1] = { 1150.0f }, pastX[1] = { 1151.0f }, midZ[1] = { 2000.0f };
+    if (gr::KeeperNearHome(edgeX, midZ, 1, 1, 1000.0f, 2000.0f, box) != 1) Fail("gz-respawn keeper home: a player 5 m in front of the wall is not at the home");
+    if (gr::KeeperNearHome(pastX, midZ, 1, 1, 1000.0f, 2000.0f, box) != 0) Fail("gz-respawn keeper home: a player past the 5 m is at the home");
+    const float midX[1] = { 1000.0f }, edgeZ[1] = { 2130.0f }, pastZ[1] = { 1869.0f };
+    if (gr::KeeperNearHome(midX, edgeZ, 1, 1, 1000.0f, 2000.0f, box) != 1 || gr::KeeperNearHome(midX, pastZ, 1, 1, 1000.0f, 2000.0f, box) != 0) Fail("gz-respawn keeper home: the z sides are not the box's plus 5 m");
+    /* THE REPORT'S CASE: a player elsewhere in the Hub (across the street, 40 m away) - the old rule saw it, the home test does not */
+    const float townX[1] = { 1400.0f }, townZ[1] = { 2000.0f }, bx[1] = { 1000.0f }, bz[1] = { 2000.0f };
+    if (coopt2::WithinAny(townX, townZ, 1, bx, bz, 1, coopt2::kSightUnits) != 1) Fail("gz-respawn keeper home: the old sight rule does not see a player 40 m away (the report's case)");
+    if (gr::KeeperNearHome(townX, townZ, 1, 1, 1000.0f, 2000.0f, box) != 0) Fail("gz-respawn keeper home: a player 40 m from the bar holds its keeper back");
+    /* several players: one at the door is enough */
+    const float manyX[3] = { 5000.0f, 1400.0f, 1120.0f }, manyZ[3] = { 9000.0f, 2000.0f, 2100.0f };
+    if (gr::KeeperNearHome(manyX, manyZ, 3, 1, 1000.0f, 2000.0f, box) != 1 || gr::KeeperNearHome(manyX, manyZ, 2, 1, 1000.0f, 2000.0f, box) != 0) Fail("gz-respawn keeper home: one player at the door of three is not enough, or two elsewhere are");
+    /* a tiny box reads as 5 m half-size; a huge one is held at 60 m */
+    const float tiny[6] = { 1000.0f, 0.0f, 2000.0f, 10.0f, 10.0f, 10.0f }, huge[6] = { 1000.0f, 0.0f, 2000.0f, 5000.0f, 10.0f, 5000.0f };
+    const float t1[1] = { 1100.0f }, t2[1] = { 1101.0f }, h1[1] = { 1650.0f }, h2[1] = { 1651.0f };
+    if (gr::KeeperNearHome(t1, midZ, 1, 1, 1000.0f, 2000.0f, tiny) != 1 || gr::KeeperNearHome(t2, midZ, 1, 1, 1000.0f, 2000.0f, tiny) != 0) Fail("gz-respawn keeper home: a tiny box is not read as 5 m half-size");
+    if (gr::KeeperNearHome(h1, midZ, 1, 1, 1000.0f, 2000.0f, huge) != 1 || gr::KeeperNearHome(h2, midZ, 1, 1, 1000.0f, 2000.0f, huge) != 0) Fail("gz-respawn keeper home: a huge box is not held at 60 m half-size");
+    /* a box not loaded (the engine's minus-infinity box, a zero, a NaN, or none read): 25 m around the building's position */
+    volatile float zz = 0.0f; const float nanv = zz / zz;
+    const float notYet[6] = { 0.0f, 0.0f, 0.0f, -1.0e30f, -1.0e30f, -1.0e30f }, flat[6] = { 1000.0f, 0.0f, 2000.0f, 100.0f, 0.0f, 80.0f }, nanBox[6] = { 1000.0f, 0.0f, 2000.0f, nanv, 50.0f, 80.0f };
+    if (gr::KeeperBoxReal(notYet) != 0 || gr::KeeperBoxReal(flat) != 0 || gr::KeeperBoxReal(nanBox) != 0 || gr::KeeperBoxReal(0) != 0) Fail("gz-respawn keeper home: a box not loaded reads as real");
+    const float c1[1] = { 1250.0f }, c2[1] = { 1251.0f };
+    if (gr::KeeperNearHome(c1, midZ, 1, 1, 1000.0f, 2000.0f, notYet) != 1 || gr::KeeperNearHome(c2, midZ, 1, 1, 1000.0f, 2000.0f, notYet) != 0) Fail("gz-respawn keeper home: no box is not 25 m around the building");
+    if (gr::KeeperNearHome(c1, midZ, 1, 1, 1000.0f, 2000.0f, 0) != 1 || gr::KeeperNearHome(c2, midZ, 1, 1, 1000.0f, 2000.0f, 0) != 0) Fail("gz-respawn keeper home: no box read is not 25 m around the building");
+    /* no home building: the caller keeps the full sight rule; the player table unread reads as at the home; no player: nobody */
+    if (gr::KeeperNearHome(inX, inZ, 1, 0, 0.0f, 0.0f, box) != -1) Fail("gz-respawn keeper home: a group with no home building is not -1 (full sight rule)");
+    if (gr::KeeperNearHome(inX, inZ, -1, 1, 1000.0f, 2000.0f, box) != 1) Fail("gz-respawn keeper home: an unread player table does not hold the keeper back");
+    if (gr::KeeperNearHome(inX, inZ, 0, 1, 1000.0f, 2000.0f, box) != 0) Fail("gz-respawn keeper home: no player holds the keeper back");
+}
+void t_gz_respawn_keeper_walk()
+{
+    namespace gr = gzrespawn;
+    /* the shared fact test: the barman's squad is the rule's; each refusal in KeeperOne's order */
+    const coopt2::MarkIn bar = GzRespawnGroup(4, 3, 0);
+    if (gr::KeeperDeadWhy(bar, GzKeeperF(1, 1, 1, 0), 0) != gr::kKpPicked) Fail("gz-respawn keeper walk: the barman's squad is not keeper-dead");
+    if (gr::KeeperDeadWhy(bar, GzKeeperF(1, 1, 1, 0), 1) != gr::kKpTownDead) Fail("gz-respawn keeper walk: a dead town's group is not townDead");
+    if (gr::KeeperDeadWhy(bar, GzKeeperF(1, 1, 1, 1), 0) != gr::kKpKeeperLives || gr::KeeperDeadWhy(bar, GzKeeperF(1, 1, 0, -1), 0) != gr::kKpAsleep
+        || gr::KeeperDeadWhy(bar, GzKeeperF(0, 1, 1, 0), 0) != gr::kKpNotTrader || gr::KeeperDeadWhy(bar, gr::KeeperFactsNone(), 0) != gr::kKpUnread)
+        Fail("gz-respawn keeper walk: keeperLives / asleep / notTrader / unread are not told apart");
+    coopt2::MarkIn h = bar; h.whole = 0;
+    if (gr::KeeperDeadWhy(h, GzKeeperF(1, 1, 1, 0), 0) != gr::kKpNotWhole) Fail("gz-respawn keeper walk: a group not whole is the rule's");
+    h = bar; h.canRefresh = 0;
+    if (gr::KeeperDeadWhy(h, GzKeeperF(1, 1, 1, 0), 0) != gr::kKpSlaveGroup) Fail("gz-respawn keeper walk: a slave group is the rule's");
+    /* KeeperOne with a budget wide open answers exactly KeeperDeadWhy (the old form is the shared test plus the budget) */
+    unsigned int seed = 4242u;
+    for (int run = 0; run < 3000; ++run)
+    {
+        seed = seed * 1103515245u + 12345u; const unsigned r = seed >> 6;
+        coopt2::MarkIn g = GzRespawnGroup((int)(r % 9u), 0, 0);
+        g.living = g.orig > 0 ? (int)((r >> 4) % (unsigned)(g.orig + 1)) : 0;
+        g.counted = ((r >> 8) % 7u) != 0 ? 1 : 0; g.whole = ((r >> 11) % 7u) != 0 ? 1 : 0; g.canRefresh = ((r >> 14) % 7u) != 0 ? 1 : 0;
+        const gr::KeeperFacts k = GzKeeperF((int)((r >> 17) % 3u) - 1, (int)((r >> 19) % 3u) - 1, (int)((r >> 21) % 3u) - 1, (int)((r >> 23) % 3u) - 1);
+        int total = 0, room = 0;
+        if (gr::KeeperOne(g, k, 1, 0, 0, 1.0e6f, &total, &room) != gr::KeeperDeadWhy(g, k, 0)) { Fail("gz-respawn keeper walk: KeeperOne (budget open) differs from KeeperDeadWhy (run " + I(run) + ")"); return; }
+    }
+    /* the note: kept while the keeper is dead or cannot be told, dropped otherwise */
+    if (gr::KeeperKeepNote(gr::kKpPicked) != 1 || gr::KeeperKeepNote(gr::kKpAsleep) != 1 || gr::KeeperKeepNote(gr::kKpUnread) != 1) Fail("gz-respawn keeper walk: a note is dropped while the keeper is dead or cannot be told");
+    if (gr::KeeperKeepNote(gr::kKpKeeperLives) != 0 || gr::KeeperKeepNote(gr::kKpNotTrader) != 0 || gr::KeeperKeepNote(gr::kKpTownDead) != 0 || gr::KeeperKeepNote(gr::kKpNotWhole) != 0)
+        Fail("gz-respawn keeper walk: a note is kept once the keeper lives or the group is no longer the rule's");
+    /* the act: the delay first, then the verdict (whose sight is the home test) */
+    if (gr::KeeperActOf(gr::kKdFirst, coopt2::kQueue, coopt2::kQueue) != gr::kKaFirstSeen || gr::KeeperActOf(gr::kKdTooSoon, coopt2::kQueue, coopt2::kQueue) != gr::kKaTooSoon
+        || gr::KeeperActOf(gr::kKdRetryWait, coopt2::kQueue, coopt2::kQueue) != gr::kKaRetryWait || gr::KeeperActOf(gr::kKdClockBack, coopt2::kQueue, coopt2::kQueue) != gr::kKaClockBack)
+        Fail("gz-respawn keeper walk: a group before its delay is rebuilt");
+    if (gr::KeeperActOf(gr::kKdDue, coopt2::kQueue, coopt2::kQueue) != gr::kKaRebuild || gr::KeeperActOf(gr::kKdDue, coopt2::kSeen, coopt2::kQueue) != gr::kKaPlayerHome)
+        Fail("gz-respawn keeper walk: a due group is not rebuilt, or one with a player at its home is");
+    if (gr::KeeperActOf(gr::kKdDue, coopt2::kAsleep, coopt2::kQueue) != gr::kKaMarkAsleep || gr::KeeperActOf(gr::kKdDue, coopt2::kAsleep, coopt2::kUniqueUnknown) != gr::kKaRefused)
+        Fail("gz-respawn keeper walk: an asleep due group is not marked (or one AsleepAct refuses is)");
+    const int refusals[] = { coopt2::kDead, coopt2::kNoneAlive, coopt2::kUniqueAlive, coopt2::kUniqueUnknown, coopt2::kSubSquads, coopt2::kJailed, coopt2::kCarried, coopt2::kPlayerGroup, coopt2::kNotHeld };
+    for (size_t i = 0; i < sizeof(refusals) / sizeof(refusals[0]); ++i)
+        if (gr::KeeperActOf(gr::kKdDue, refusals[i], coopt2::kQueue) != gr::kKaRefused) Fail(std::string("gz-respawn keeper walk: a due group refused as ") + coopt2::VerdictName(refusals[i]) + " is rebuilt");
+    /* THE HUB, end to end: the barman noticed dead at hour 100; a player across the street (40 m) - not at the home -> tooSoon at 110,
+       rebuilt at 124; a player inside the bar -> waits (playerHome, a deferral); a living unique member still refuses */
+    const float box[6] = { 1000.0f, 0.0f, 2000.0f, 100.0f, 50.0f, 80.0f };
+    const float streetX[1] = { 1400.0f }, streetZ[1] = { 2000.0f }, inX[1] = { 1010.0f }, inZ[1] = { 1990.0f };
+    coopt2::GroupFacts f; std::memset(&f, 0, sizeof(f));
+    f.marked = 1; f.living = 3; f.awake = 1; f.homeTown = 1; f.held = 1;
+    f.seen = gr::KeeperNearHome(streetX, streetZ, 1, 1, 1000.0f, 2000.0f, box);
+    if (gr::KeeperActOf(gr::KeeperDue(100.0, -1.0, 110.0, gr::kKeeperDelayHours), coopt2::GroupVerdict(f, 0), coopt2::kQueue) != gr::kKaTooSoon) Fail("gz-respawn keeper walk: the Hub's barman is rebuilt 10 h after his death");
+    if (gr::KeeperActOf(gr::KeeperDue(100.0, -1.0, 124.0, gr::kKeeperDelayHours), coopt2::GroupVerdict(f, 0), coopt2::kQueue) != gr::kKaRebuild) Fail("gz-respawn keeper walk: the Hub's barman is not rebuilt a day after with a player across the street");
+    f.seen = gr::KeeperNearHome(inX, inZ, 1, 1, 1000.0f, 2000.0f, box);
+    const int vIn = coopt2::GroupVerdict(f, 0);
+    if (gr::KeeperActOf(gr::kKdDue, vIn, coopt2::kQueue) != gr::kKaPlayerHome || coopt2::IsDeferral(vIn) != 1) Fail("gz-respawn keeper walk: a player inside the bar does not hold its rebuild back");
+    f.seen = 0; f.uniqueAlive = 1;
+    if (gr::KeeperActOf(gr::kKdDue, coopt2::GroupVerdict(f, 0), coopt2::kQueue) != gr::kKaRefused) Fail("gz-respawn keeper walk: a group with a living unique is rebuilt");
+    for (int a = 0; a < gr::kKaActs; ++a)
+        for (int b = a + 1; b < gr::kKaActs; ++b)
+            if (std::string(gr::KeeperActName(a)) == gr::KeeperActName(b)) Fail("gz-respawn keeper walk: two acts share a name");
+    if (std::string(gr::KeeperActName(gr::kKaActs)) != "?" || std::string(gr::KeeperActName(-1)) != "?") Fail("gz-respawn keeper walk: an act outside is not '?'");
 }
 }   /* namespace suite */

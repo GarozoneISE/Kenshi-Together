@@ -264,4 +264,8 @@ void ReplicateWorldTeardown();
 void InteriorKeepTick();
 std::string InteriorKeepToken();   // the p25Interior[...] counters (on the talk REPORT line)
 
+// gz-jobkeep (src/common/gzjobkeep.h, build.cpp BdJobKeepTick): a standing job given back to this game's own character through the
+// engine's addJob (the building's own hand, spot = its position, permanent). MAIN THREAD. 1 = the call returned, 0 = not made / fault.
+int JobKeepAddStanding(::Character* c, int type, void* building, const float* spot);
+
 } // namespace coop
