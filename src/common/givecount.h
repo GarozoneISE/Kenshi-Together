@@ -62,7 +62,9 @@ inline int EscrowWhole(int live, int asked)
 
 /* Storing goals: the engine moves the giver's items into a storage container by itself. 242 'Se debarrasse de ressources' (seen in the
    host log of 2026-12-08 at 189.039, two seconds before a dump into the friend's food box). */
-const int kStoreTasks[] = { 242 };
+/* 87 'Utilise machine': a worker on a standing machine job (a mine, a farm, a crafting bench) carries its output to a storage by itself
+   with this goal still current, aimed at the machine and not the box (2026-12-08, Clank at the copper mine, source=orphan). */
+const int kStoreTasks[] = { 242, 87 };
 inline int IsStoreTask(int type)
 {
     for (int i = 0; i < (int)(sizeof(kStoreTasks) / sizeof(kStoreTasks[0])); ++i)

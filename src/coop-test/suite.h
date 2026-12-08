@@ -2215,6 +2215,15 @@ void t_lota_incident_wiring();
 void t_lota_pose_quiet();
 void t_lota_health();
 void t_lota_off_list();
+/* suite_part_pausewho.cpp (guard G22, 2026-12-08): who holds the pause under Slowest wins, said in chat - src/common/pausewho.h */
+void t_pausewho_text();
+void t_pausewho_me_left_out();
+void t_pausewho_arrive();
+void t_pausewho_server_rule();
+void t_pausewho_wire();
+void t_pausewho_clock_shape();
+void t_pausewho_line_due();
+void t_pausewho_wiring();
 
 }   /* namespace suite */
 

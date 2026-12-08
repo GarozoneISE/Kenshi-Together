@@ -831,6 +831,7 @@ void t_lotb_givecount_rules()
         Fail("G21 rules: a click, a held drag or a box's give is not judged here");
     if (NoGestureGive(1, 1, 1, 26, 0, 0, 1) != kNgTarget) Fail("G21 rules: 'Pille(26)->bld 882' (197.78) explains a give into box 882");
     if (NoGestureGive(1, 1, 1, 242, 0, 0, 0) != kNgStore) Fail("G21 rules: 'Se debarrasse de ressources(242)' orphan (189.039) explains a storing give");
+    if (NoGestureGive(1, 1, 1, 87, 0, 0, 0) != kNgStore) Fail("G21 rules: 'Utilise machine(87)' orphan (Clank at the mine) explains a worker carrying its output to a storage");
     if (NoGestureGive(1, 1, 1, 87, 1, 0, 0) != kNgJob || NoGestureGive(1, 1, 1, 87, 0, 1, 0) != kNgOwn) Fail("G21 rules: a held job, an own goal explain it");
     if (NoGestureGive(1, 1, 0, 0, 0, 0, 0) != kNgRefuse || NoGestureGive(1, 1, 1, 29, 0, 0, 0) != kNgRefuse || NoGestureGive(1, 1, 1, 26, 0, 0, 0) != kNgRefuse)
         Fail("G21 rules: no goal, a move order, a loot order on another container - refused");

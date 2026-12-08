@@ -107,6 +107,10 @@
 //                   gives back the speed from before the pause. A press that changes it is followed by SPEED_CHANGED.
 //  106 MSG_SPEED_CHANGED (protocol 179, T-1499) store -> game only, under latest: {u32 slot, u8 kind 1 paused / 2 unpaused /
 //                   3 set, f32 the new speed} (coopclock::SpeedChangedEncode) - every game says who changed the speed.
+//  108 MSG_PAUSE_HOLDERS (G22, no protocol bump) store -> game only, under consensus: {u16 count, count x u16 slot} - the slots
+//                   whose choice is a pause (pausewho::PauseHoldersEncode); sent to the games in the world on each clock pass while
+//                   not empty, and once when it empties. Display only: the game names who holds the pause. A game that does not
+//                   know 108 drops it, so a mixed pair loses only the names (src/common/pausewho.h).
 //   41 MSG_WEATHER  (protocol 44, P7s) nameLen (u32, 1..96), the region's FCS stringID (nameLen bytes),
 //                   seasonIndex (u32), seasonEndDay (i32), weatherIndex (u32), then 16 raw 32-bit
 //                   words - the WeatherInstance scalars in the order WeatherInstance::load 0x9DC710 reads its
@@ -137,6 +141,7 @@
 #include "../coop-plugin/third_party/enet/include/enet/enet.h"
 #include "../coop-plugin/third_party/enet/include/enet/time.h"   /* B13-c: ENET_TIME_DIFFERENCE - enet.h does not pull this header in; protocol.c includes it by hand too */
 #include "../common/storegate.h"   /* the entry rules: who may talk to this server, the field bounds, the per-connection allowance, the recycle folder */
+#include "../common/pausewho.h"   /* G22: who holds the pause under Slowest wins - the SAME header the game and the offline suite compile */
 #include "../common/clockmath.h"   /* P7u: the SAME clock arithmetic the game and the offline test exe compile - one translation unit, so the three cannot hold different constants */
 #include "../common/logbudget.h"   /* T-1547: SW_RATELOG (defined below the log writer) - a line refilling per subject, never a whole-run cap */
 /* T-1547: THE WORLD SERVER'S RATE-LIMITED LINE (the game's coop_log.h SW_RATELOG, the same gate - swlogbudget::Pass): each key (a
@@ -307,6 +312,8 @@ long long g_afLineAnswer = 0, g_afLineLive = 0, g_afLineBehindRecord = 0;   /* T
 long long g_afRecSent = 0, g_afRecCurrent = 0, g_afRecNotTaken = 0;   /* T-1279 (design B): ASKs answered from the records - the record sent (then FRESH); CANT current; the record not taken by the send path (the game asks again) */   /* T-1129: areaFreshSrv[...] on the REPORT line (OnAreaFresh, AreaFreshLanded) */
 typedef char SquadWriterNumbersAgree[(MSG_SQUAD_TAKE == (int)sqwreg::kMsgSquadTake && MSG_SQUAD_WRITER == (int)sqwreg::kMsgSquadWriter && MSG_SQUAD_RELEASE == (int)sqwreg::kMsgSquadRelease && kProtocol == sqwreg::kProtocol) ? 1 : -1];   /* a compile error here = squadwriterreg.h and this file disagree */
 const int MSG_DLG_LOCK = 107;   /* T-1429 s14 (protocol 180): DLG_LOCK, both ways - src/common/dlglockwire.h */
+const int MSG_PAUSE_HOLDERS = 108;   /* G22 (2026-12-08, NO protocol bump: down only, a game that does not know it drops it): who holds the pause under Slowest wins - src/common/pausewho.h */
+typedef char PauseHoldersNumberAgrees[(MSG_PAUSE_HOLDERS == (int)pausewho::kMsgPauseHolders) ? 1 : -1];   /* a compile error here = pausewho.h and this file disagree */
 typedef char DlgLockNumbersAgree[(MSG_DLG_LOCK == (int)dlglk::kMsgDlgLock && kProtocol == dlglk::kProtocol) ? 1 : -1];   /* a compile error here = dlglockwire.h and this file disagree */
 const int MSG_SHOW = 78;   /* T-811 (protocol 100): SHOW, down only - src/common/baseshow.h */   /* KEPT (69) - src/common/keptwire.h */   /* AUTH_CHALLENGE / AUTH_PROOF / STEAM_ID (65-67; 68 unused) - src/common/authproof.h */   /* FALLEN (61) - src/common/fallenwire.h */   /* T-546 step 3 (protocol 72): TEAM (60) - src/common/teamwire.h */   /* M13 (protocol 68): BUNDLE (59) - src/common/sendbundle.h */   /* M8 (protocol 62): PLAYER_GONE (57) {u16 slot} down to every remaining admitted game - src/common/peergone.h */   /* M6 (protocol 60): CATCHUP (56) - src/common/liverelay.h; 54 and 55 are left for M11a (PLAYERS, JOIN_STAGE) */   /* M5a (protocol 59): LIVE (53) - src/common/liveenvelope.h */   /* M4 fold (protocol 58): UID_BLOCK (52) - src/common/uidblock.h */   /* par24: WORLD_REL (51) - src/common/worldrelwire.h */   /* 50 is unused (REPAIR, the world repair removed in T-716) */   /* restore1b1 (protocol 53 since its fold): OWN_HIGH (49) - src/common/restoreguard.h */   /* refill1 (protocol 50): TOWN_BAR (47) - src/common/barwire.h */   /* loot2c (protocol 49): RESEARCH_TAKE (46; 45 before the prof1 merge) - src/common/researchwire.h */   /* loot2b (protocol 47): RESEARCH_BOX (44) - src/common/researchwire.h */   /* B12-b (decision 52, protocol 41 - no further bump): RECORD_SEQ (43) - {str worldId, u32 seq lo, u32 seq hi, u32 stamp lo, u32 stamp hi} (the stamp: the writtenAt of the write it answers), sent to THE WRITER ALONE the moment this notebook has committed its record and stamped the number. It carries no payload and may not create a record on the receiving side; it exists so a game's cached seq for a key IT wrote is not one behind, which is what made a later queued change to that key read as another writer's. */   /* B10-b (review-b10 M-7): REFUSE (42) - {u32 this store's protocol, u32 the protocol the game sent}. It REPLACES the WELCOME for a game this store does not speak; no records follow it and the peer is disconnected. */   /* E40 / decision 45 */
 typedef char T581OwedNumbersAgree[(MSG_OWED == (int)owedpop::kMsgOwed && kProtocol == owedpop::kProtocol) ? 1 : -1];   /* T-581: a compile error here = owedpop.h and this file disagree */
@@ -4894,6 +4901,45 @@ void ClockRecomputeSpeed(const char* why)
         + N((long long)g_votes.size()) + " vote(s) from " + N((long long)g_order.size()) + " game(s))");
     g_clockSpeed = eff;
 }
+/* G22 (2026-12-08): WHO HOLDS THE PAUSE, told to the games in the world (PAUSE_HOLDERS). Display only - the speed is EffectiveSpeed's,
+   untouched. The same games EffectiveSpeed counts (connected in order, identified, in the world) and their standing choices; the slots
+   whose choice is a pause, under Slowest wins only (pausewho::PauseHoldersFrom). Sent while the list is not empty (a game entering the
+   world learns it within a second) and once when it empties. Called from ClockTick, after the CLOCK, so a game reads the world's speed
+   first and then who holds it. */
+std::vector<int> g_pauseHoldersSent;
+long long g_pauseHoldersMsgs = 0, g_pauseHoldersChanges = 0;
+void PauseHoldersTick(ENetHost* host)
+{
+    std::vector<std::pair<int, float> > inWorldVotes;
+    for (size_t i = 0; i < g_order.size(); ++i)
+    {
+        ENetPeer* const p = g_order[i];
+        if (g_peerId.count(p) == 0 || StageOf(p) != (int)coopjoin::kStageInWorld) continue;
+        const std::map<ENetPeer*, float>::const_iterator v = g_votes.find(p);
+        if (v != g_votes.end()) inWorldVotes.push_back(std::make_pair(SlotOf(p), v->second));
+    }
+    const std::vector<int> now = pausewho::PauseHoldersFrom((int)TimeModeByte(), inWorldVotes);
+    if (!pausewho::PauseHoldersSendNow(now, g_pauseHoldersSent)) return;
+    const bool changed = now != g_pauseHoldersSent;
+    g_pauseHoldersSent = now;
+    const std::vector<char> m = pausewho::PauseHoldersEncode(now);
+    int sent = 0;
+    for (size_t i = 0; i < host->peerCount; ++i)
+    {
+        ENetPeer* p = &host->peers[i];
+        if (p->state != ENET_PEER_STATE_CONNECTED || g_peerId.count(p) == 0 || StageOf(p) != (int)coopjoin::kStageInWorld) continue;
+        if (SendMsg(p, (unsigned char)MSG_PAUSE_HOLDERS, m)) ++sent;
+    }
+    g_pauseHoldersMsgs += sent;
+    if (changed)
+    {
+        ++g_pauseHoldersChanges;
+        std::string who;
+        for (size_t i = 0; i < now.size(); ++i) who += (i ? "," : "") + N((long long)now[i]);
+        Log("clock: pause held by slot(s) [" + who + "] (timemode " + TimeMode() + ") - PAUSE_HOLDERS to " + N((long long)sent) + " game(s) in the world"
+            " pauseHolders[changes,msgs]=" + N(g_pauseHoldersChanges) + "," + N(g_pauseHoldersMsgs));
+    }
+}
 void ClockTick(ENetHost* host)
 {
     const double now = NowSec();
@@ -4935,6 +4981,7 @@ void ClockTick(ENetHost* host)
     const std::vector<char> m = EncodeClock();
     for (size_t i = 0; i < host->peerCount; ++i) { ENetPeer* p = &host->peers[i]; if (p->state == ENET_PEER_STATE_CONNECTED) SendMsg(p, MSG_CLOCK, m); }
     ++g_clockBroadcasts;
+    PauseHoldersTick(host);   /* G22: then who holds the pause (display only) */
     /* clock.txt every 5 s rather than every second: the file is the guard against a relay restart losing this
        world's time, and 5 s of loss is 2.7 in-game minutes - inside the games' own dead band, so a restart costs
        nothing a player could see. */

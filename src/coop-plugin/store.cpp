@@ -183,6 +183,7 @@ namespace coop { int TownGenRecipeUnique(void* platoon); }   /* towngen.cpp: T-1
 #include "../common/weatherwire.h"   /* P7s (F553): MSG_WEATHER names its region by FCS stringID - EncodeWeather / DecodeWeather, the SAME pair the notebook and the offline suite compile */
 #include "../common/hbmath.h"   /* E47-S2: the heartbeat cursor/budget/period arithmetic, header-only; the offline suite includes the same file */
 #include "../common/squadevent.h"   /* T-1084: a world squad's discrete events (a death, a member in or out, money, a home) mark its record due; the offline suite includes the same file */
+#include "../common/pausewho.h"   /* G22: who holds the pause under Slowest wins - display only; the SAME header the world server and the offline suite compile */
 #include "../common/clockmath.h"   /* P7u: THE CLOCK ARITHMETIC, and it is the SAME translation unit the notebook and the offline test exe compile. It reads no engine memory and no global, which is what lets the offline suite sweep review-p7j H-1s post-condition instead of believing a comment. */
 #include <intrin.h>   /* _ReturnAddress (P020) */      // ReplicateWorldTeardown - the puppet table and the streamed character
 #include "worldsync.h"      // WorldsyncWorldTeardown - the P034 liveness rows
@@ -5828,6 +5829,8 @@ typedef char StoreWorldStoppingNumberAgrees[(kStoreMsgWorldStopping == keeprun::
 const unsigned int kStoreMsgRulesChanged = 92;   /* RULES_CHANGED - down only: the rules the world just stored (src/common/rulesfile.h) */
 const unsigned int kStoreMsgSpeedChanged = 106;   /* T-1499 (store protocol 179): SPEED_CHANGED - down only: who paused, unpaused or set the speed under Latest choice wins (src/common/clockmath.h) */
 typedef char StoreSpeedChangedNumberAgrees[(kStoreMsgSpeedChanged == coopclock::kMsgSpeedChanged) ? 1 : -1];   /* a compile error here = the header and this file disagree */
+const unsigned int kStoreMsgPauseHolders = 108;   /* G22 (2026-12-08, no store protocol bump): PAUSE_HOLDERS - down only: the slots holding the pause under Slowest wins; display only (src/common/pausewho.h) */
+typedef char StorePauseHoldersNumberAgrees[(kStoreMsgPauseHolders == pausewho::kMsgPauseHolders) ? 1 : -1];   /* a compile error here = the header and this file disagree */
 typedef char StoreRulesChangedNumbersAgree[(kStoreMsgRulesChanged == rulesfile::kMsgRulesChanged && kStoreProtocol == rulesfile::kProtocol) ? 1 : -1];   /* a compile error here = the header and this file disagree */
 /* WORLD_STOPPING arrived on the current world-server link and no box has shown it yet (OwnHostLeftTick takes it); a WELCOME clears it */
 volatile LONG g_worldStoppedSeen = 0; long long g_worldStoppedRecv = 0, g_worldStoppedShown = 0;
@@ -18515,6 +18518,11 @@ float g_speedPressChosen = 1.0f;
 long long g_speedPressSentRecv = 0;
 int g_speedPressLineSaid = 0;
 unsigned int g_speedPressLineMs = 0;
+std::string g_speedPressLineText;   /* G22: the last press line said - a different one (a new holder named) is said at once */
+/* G22: the world server's last PAUSE_HOLDERS (who holds the pause under Slowest wins), with its link generation and tick; received /
+   lines said / ignored (another mode, or no world open) / refused (did not decode). MAIN THREAD (the drain and the CLOCK handler). */
+pausewho::PauseWhoState g_pauseWho;
+long long g_pauseHoldersRecv = 0, g_pauseHoldersLines = 0, g_pauseHoldersIgnored = 0, g_pauseHoldersBad = 0, g_pausedByLines = 0;
 long long g_speedPressNotTaken = 0, g_speedPressLines = 0;
 long long g_speedOutsideAdopted = 0, g_speedOutsideHeldTicks = 0, g_speedOutsideNotAdopted = 0, g_speedTestWrites = 0, g_speedOutsideWaits = 0;
 volatile long g_votePending = 0;   /* a detour recorded a vote; the main-thread tick sends it */
@@ -19675,6 +19683,13 @@ int ClockPublishOwn(double localAbs, int prejump)
         return 1;
     }
 }
+/* G22: a slot named as the PLAYERS tab names it (SPEED_CHANGED's own fallback when the tab has no name for it) */
+std::string ClockSlotName(int slot)
+{
+    std::string name, fac;
+    if (!coop::PlayersTabPlayerWords(slot, &name, &fac) || name.empty()) name = "Player " + N((long long)slot + 1);
+    return name;
+}
 /* A press this player made and the world did not use: once the world server's CLOCKs show it (coopclock::SpeedPressAnswer), the
    world's GAME SPEED CONTROL line in grey chat to this player only, at most once every 30 s. MAIN THREAD (the CLOCK handler). */
 void ClockPressAnswerTick()
@@ -19685,16 +19700,54 @@ void ClockPressAnswerTick()
     g_speedPressArmed = 0;
     if (a == coopclock::kSpeedPressTaken) return;
     ++g_speedPressNotTaken;
-    const char* const line = coopclock::SpeedNotTakenLine(g_srvMode);
     const unsigned int nowMs = (unsigned int)::GetTickCount();
-    const bool say = line[0] != 0 && coopclock::SpeedLineDue(g_speedPressLineSaid, g_speedPressLineMs, nowMs) != 0;
+    /* G22: under Slowest wins, with the world paused by OTHER players, the line names them ("Paused by A and B - only they can resume.");
+       my own slot is never named, and with no other holder known the mode's own line stays (pausewho::NotTakenLineFor) */
+    const std::vector<int> others = pausewho::PauseWhoOthers(pausewho::PauseWhoFresh(g_pauseWho, ::InterlockedCompareExchange(&g_linkGen, 0, 0), nowMs), g_mySlot);
+    std::vector<std::string> otherNames;
+    for (size_t i = 0; i < others.size(); ++i) otherNames.push_back(ClockSlotName(others[i]));
+    const std::string line = pausewho::NotTakenLineFor(g_srvMode, g_srvSpeed, otherNames);
+    const bool say = pausewho::NotTakenLineDue(g_speedPressLineSaid, g_speedPressLineText, g_speedPressLineMs, line, nowMs) != 0;
     if (say)
     {
-        g_speedPressLineSaid = 1; g_speedPressLineMs = nowMs; ++g_speedPressLines;
-        coop::ChatNoticeLine(-1, std::string(), std::string(line));
+        g_speedPressLineSaid = 1; g_speedPressLineMs = nowMs; g_speedPressLineText = line; ++g_speedPressLines;
+        if (line.compare(0, 10, "Paused by ") == 0) ++g_pausedByLines;
+        coop::ChatNoticeLine(-1, std::string(), line);
     }
     DebugLog("[TIME] this player's press of " + F1(g_speedPressChosen) + "x was not used: the world runs at " + F1(g_srvSpeed) + "x under timemode "
-             + std::string(coop::TimeModeName()) + (say ? std::string(" - said in chat: ") + line : std::string(" - no chat line (one was said in the last 30 s)")));
+             + std::string(coop::TimeModeName()) + " (other pause holders known: " + N((long long)others.size()) + ")"
+             + (say ? std::string(" - said in chat: ") + line : std::string(" - no chat line (the same one was said in the last 30 s)")));
+}
+/* G22 (2026-12-08): PAUSE_HOLDERS - the slots whose choice holds the world paused under Slowest wins. Kept for the press answer above;
+   a holder that is new here and is not this player gets one grey chat line, "<Name> paused the game." (several new at once: one line,
+   "A and B paused the game."). Display only: no speed, vote or rule is touched. Ignored under any other mode or with no world open
+   (the list is still kept). MAIN THREAD (the drain). */
+void ClockOnPauseHolders(const std::vector<char>& payload)
+{
+    ++g_pauseHoldersRecv;
+    std::vector<int> slots;
+    if (payload.empty() || !pausewho::PauseHoldersDecode(&payload[0], payload.size(), &slots))
+    { ++g_pauseHoldersBad; ErrorLog("[TIME] PAUSE_HOLDERS of " + N((long long)payload.size()) + " bytes did not decode - ignored"); return; }
+    const unsigned int nowMs = (unsigned int)::GetTickCount();
+    const std::vector<int> fresh = pausewho::PauseWhoArrive(&g_pauseWho, slots, g_mySlot, ::InterlockedCompareExchange(&g_linkGen, 0, 0), nowMs);
+    if (fresh.empty()) return;
+    if (!pausewho::PausedLineShown(g_srvMode, ClockWorldLive()))
+    {
+        ++g_pauseHoldersIgnored;
+        DebugLog("[TIME] PAUSE_HOLDERS: " + N((long long)fresh.size()) + " new holder(s), no chat line - timemode " + std::string(coop::TimeModeName())
+                 + (g_srvMode != coopclock::kTimeModeSlowest ? std::string(" is not Slowest wins") : std::string(", no world is open in this game")));
+        return;
+    }
+    std::vector<std::string> names;
+    std::string who;
+    for (size_t i = 0; i < fresh.size(); ++i) { names.push_back(ClockSlotName(fresh[i])); who += (i ? "," : "") + N((long long)fresh[i]); }
+    const std::string line = pausewho::PausedGameLine(names);
+    if (line.empty()) return;
+    ++g_pauseHoldersLines;
+    coop::ChatNoticeLine(-1, std::string(), line);
+    DebugLog("[TIME] PAUSE_HOLDERS from the world server: " + N((long long)slots.size()) + " holder(s), new slot(s) [" + who + "] (this game's slot "
+             + N((long long)g_mySlot) + ") - one line said in chat (pauseHolders[recv,lines,ignored,bad,pausedBy]=" + N(g_pauseHoldersRecv) + ","
+             + N(g_pauseHoldersLines) + "," + N(g_pauseHoldersIgnored) + "," + N(g_pauseHoldersBad) + "," + N(g_pausedByLines) + ")");
 }
 /* T-1499 (owner 1930 a): SPEED_CHANGED - who paused, unpaused or set the world's speed under Latest choice wins. One grey chat line on
    every game (the presser's too), named as the PLAYERS tab names that slot; ignored under any other mode. MAIN THREAD (the drain). */
@@ -28977,7 +29030,7 @@ void PumpLink()
         /* E24.1: the end of the WELCOME's push, as an event. The bitmaps and the unique states ARE the push; the
            first message of any other type after the WELCOME is the relay having moved on to the records (or to its
            next per-second AREAMAP, which is why a notebook holding nothing still ends its push). */
-        if (g_welcomePush == 1 && m.type != net::MSG_STORE_WELCOME && m.type != kStoreMsgDeletedBits && m.type != kStoreMsgUniqueState && m.type != kStoreMsgOptions && m.type != (net::MsgType)kStoreMsgClock && m.type != (net::MsgType)kStoreMsgWeather && m.type != (net::MsgType)kStoreMsgResearch && m.type != (net::MsgType)kStoreMsgResearchTake && m.type != (net::MsgType)kStoreMsgTownBar && m.type != (net::MsgType)kStoreMsgOwed && m.type != (net::MsgType)kStoreMsgTownLoss && m.type != (net::MsgType)kStoreMsgLookalike && m.type != (net::MsgType)kStoreMsgWorldRel && m.type != (net::MsgType)kStoreMsgDlgLock && m.type != (net::MsgType)kStoreMsgOwnHigh && m.type != (net::MsgType)ownrecw::kMsgOwnRec && m.type != (net::MsgType)kStoreMsgUidBlock && m.type != (net::MsgType)kStoreMsgLive && m.type != (net::MsgType)kStoreMsgCatchup && m.type != (net::MsgType)kStoreMsgPlayerGone && m.type != (net::MsgType)kStoreMsgKept && m.type != (net::MsgType)townkeep::kMsgTowns && m.type != (net::MsgType)kStoreMsgShow && m.type != (net::MsgType)moneyw::kMsgDeliver && m.type != (net::MsgType)tradew::kMsgTrade && m.type != (net::MsgType)coopgrec::kMsgGroundRefuse && m.type != (net::MsgType)coopbrec::kMsgBoxRefuse && m.type != (net::MsgType)coopbrec::kMsgBoxTaken && m.type != (net::MsgType)coopbrec::kMsgBoxAsked && m.type != (net::MsgType)piecerec::kMsgPieceRefuse && m.type != (net::MsgType)kStoreMsgAreaRecorded && m.type != (net::MsgType)kStoreMsgSquadWriter && m.type != (net::MsgType)adminauth::kMsgAdminStanding && m.type != (net::MsgType)kStoreMsgRulesChanged && m.type != (net::MsgType)kStoreMsgSpeedChanged)   /* T-1499: another player's speed change can land inside the push */   /* the writer notes follow the WELCOME inside the push */   /* ADMIN_STANDING comes right behind the WELCOME */   /* a rule change stored during the push can land inside it */   /* T-1084 step 3: a new mark can land inside the push */   /* T-697 step 2: a GROUND_REFUSE answering a write can land inside the push */   /* T-810: a receiver's money inbox rides inside the push */   /* TOWNS: the kept outposts can land inside the push too; T-811: SHOW too */   /* KEPT: a STATE broadcast (another game's claim or lay) can land inside the push too */   /* M8: a PLAYER_GONE can land inside the push too */   /* M6: a CATCHUP can land inside the push too */   /* M5a: a LIVE from another game can land inside the push - it is not the relay moving on */   /* M4 fold: a UID_BLOCK answer can land inside the push - it is not the relay moving on */   /* restore1b1: the OWN_HIGH rows ride right after the WELCOME */   /* loot2b: the research boxes ride inside it too (after the unique states); loot2c: and the take rows after them; refill1: and the town bar rows after those */   /* E40: the CLOCK and the weather rows ride INSIDE the opening push (the relay sends them right after the options), so neither of them is the relay having moved on */
+        if (g_welcomePush == 1 && m.type != net::MSG_STORE_WELCOME && m.type != kStoreMsgDeletedBits && m.type != kStoreMsgUniqueState && m.type != kStoreMsgOptions && m.type != (net::MsgType)kStoreMsgClock && m.type != (net::MsgType)kStoreMsgPauseHolders && m.type != (net::MsgType)kStoreMsgWeather && m.type != (net::MsgType)kStoreMsgResearch && m.type != (net::MsgType)kStoreMsgResearchTake && m.type != (net::MsgType)kStoreMsgTownBar && m.type != (net::MsgType)kStoreMsgOwed && m.type != (net::MsgType)kStoreMsgTownLoss && m.type != (net::MsgType)kStoreMsgLookalike && m.type != (net::MsgType)kStoreMsgWorldRel && m.type != (net::MsgType)kStoreMsgDlgLock && m.type != (net::MsgType)kStoreMsgOwnHigh && m.type != (net::MsgType)ownrecw::kMsgOwnRec && m.type != (net::MsgType)kStoreMsgUidBlock && m.type != (net::MsgType)kStoreMsgLive && m.type != (net::MsgType)kStoreMsgCatchup && m.type != (net::MsgType)kStoreMsgPlayerGone && m.type != (net::MsgType)kStoreMsgKept && m.type != (net::MsgType)townkeep::kMsgTowns && m.type != (net::MsgType)kStoreMsgShow && m.type != (net::MsgType)moneyw::kMsgDeliver && m.type != (net::MsgType)tradew::kMsgTrade && m.type != (net::MsgType)coopgrec::kMsgGroundRefuse && m.type != (net::MsgType)coopbrec::kMsgBoxRefuse && m.type != (net::MsgType)coopbrec::kMsgBoxTaken && m.type != (net::MsgType)coopbrec::kMsgBoxAsked && m.type != (net::MsgType)piecerec::kMsgPieceRefuse && m.type != (net::MsgType)kStoreMsgAreaRecorded && m.type != (net::MsgType)kStoreMsgSquadWriter && m.type != (net::MsgType)adminauth::kMsgAdminStanding && m.type != (net::MsgType)kStoreMsgRulesChanged && m.type != (net::MsgType)kStoreMsgSpeedChanged)   /* T-1499: another player's speed change can land inside the push */   /* the writer notes follow the WELCOME inside the push */   /* ADMIN_STANDING comes right behind the WELCOME */   /* a rule change stored during the push can land inside it */   /* T-1084 step 3: a new mark can land inside the push */   /* T-697 step 2: a GROUND_REFUSE answering a write can land inside the push */   /* T-810: a receiver's money inbox rides inside the push */   /* TOWNS: the kept outposts can land inside the push too; T-811: SHOW too */   /* KEPT: a STATE broadcast (another game's claim or lay) can land inside the push too */   /* M8: a PLAYER_GONE can land inside the push too */   /* M6: a CATCHUP can land inside the push too */   /* M5a: a LIVE from another game can land inside the push - it is not the relay moving on */   /* M4 fold: a UID_BLOCK answer can land inside the push - it is not the relay moving on */   /* restore1b1: the OWN_HIGH rows ride right after the WELCOME */   /* loot2b: the research boxes ride inside it too (after the unique states); loot2c: and the take rows after them; refill1: and the town bar rows after those */   /* E40: the CLOCK and the weather rows ride INSIDE the opening push (the relay sends them right after the options), so neither of them is the relay having moved on */
         {
             g_welcomePush = 2;
             DebugLog("[STORE] the notebook's opening push is complete - a locally first-seen unique state may now be published");
@@ -29368,6 +29421,7 @@ void PumpLink()
         else if (m.type == (net::MsgType)kStoreMsgLive) StoreLiveArrive(m.payload);   /* M5a: a relayed game-to-game message - QUEUED as origin RELAY, applied by the drain */
         else if (m.type == (net::MsgType)kStoreMsgPlayers) { if (StoreRosterArrive(m.payload)) WorldRoadRosterSeen(); }   /* M11a S1: the world server's roster - a plugin table only */
         else if (m.type == (net::MsgType)kStoreMsgSpeedChanged) ClockOnSpeedChanged(m.payload);   /* T-1499: who changed the speed, under Latest choice wins */
+        else if (m.type == (net::MsgType)kStoreMsgPauseHolders) ClockOnPauseHolders(m.payload);   /* G22: who holds the pause, under Slowest wins (display only) */
         else if (m.type == (net::MsgType)kStoreMsgRulesChanged)   /* the world stored a rule change: grey chat lines, "The world's rules changed: ..." */
         {
             rulesfile::Pairs ch;

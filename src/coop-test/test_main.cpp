@@ -56001,6 +56001,14 @@ const TestRow kTests[] =
     , { "lota_pose_quiet", t_lota_pose_quiet }   /* G17: [POSE] layer pick refused, one line per text per 10 minutes */
     , { "lota_health", t_lota_health }   /* G18: [HEALTH] at once when a loss counter leaves 0, else every 10 minutes */
     , { "lota_off_list", t_lota_off_list }   /* G19: the features switched off, grouped in one Error line */
+    , { "pausewho_text", t_pausewho_text }   /* G22: "<Name> paused the game." / "Paused by A and B - only they can resume."; 0, 1, 2, 3 names */
+    , { "pausewho_me_left_out", t_pausewho_me_left_out }   /* G22: my own slot is never named; me alone keeps the mode's line */
+    , { "pausewho_arrive", t_pausewho_arrive }   /* G22: a holder announced once, a new one alone; a stale or earlier-link list hides nobody */
+    , { "pausewho_server_rule", t_pausewho_server_rule }   /* G22: the world server lists pausers under Slowest wins only; when it sends */
+    , { "pausewho_wire", t_pausewho_wire }   /* G22: PAUSE_HOLDERS bytes; a later field tolerated; short or out of range refused whole */
+    , { "pausewho_clock_shape", t_pausewho_clock_shape }   /* G22: MSG_CLOCK still 14 bytes, 13 still read */
+    , { "pausewho_line_due", t_pausewho_line_due }   /* G22: the press line's 30 s limit; a new holder named is said at once */
+    , { "pausewho_wiring", t_pausewho_wiring }   /* G22: store.cpp and store_main.cpp call pausewho's rules */
 };
 
 }   /* namespace suite */
